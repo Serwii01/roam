@@ -1,13 +1,19 @@
 import { Component, type ReactNode } from 'react'
+import { reportError } from '../lib/errorLog'
 
 const RELOAD_KEY = 'rumbo-chunk-reload'
+const RELOAD_EVERY = 60_000
 
 /** Tras publicar una versión nueva, una pestaña abierta puede pedir un trozo de JS que ya no existe. */
 const isChunkError = (e: unknown) => /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(String(e))
 
 /** Si una pantalla falla, muestra un aviso con opción de reintentar en vez de dejar la app en blanco. */
-export class ErrorBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
+export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: string }, { error: unknown }> {
   state = { error: null as unknown }
+
+  componentDidUpdate(prev: { resetKey?: string }) {
+    if (this.state.error && prev.resetKey !== this.props.resetKey) this.setState({ error: null })
+  }
 
   static getDerivedStateFromError(error: unknown) {
     return { error }
@@ -15,16 +21,18 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: u
 
   componentDidCatch(error: unknown) {
     if (isChunkError(error)) {
-      // Una sola recarga automática para coger la versión nueva (evita bucles si el fallo persiste).
+      // Una recarga automática por minuto para coger la versión nueva (evita bucles si el fallo persiste). Sin red no
+      // serviría de nada.
       try {
-        if (!sessionStorage.getItem(RELOAD_KEY)) {
-          sessionStorage.setItem(RELOAD_KEY, '1')
+        if (navigator.onLine && Date.now() - Number(sessionStorage.getItem(RELOAD_KEY) ?? 0) > RELOAD_EVERY) {
+          sessionStorage.setItem(RELOAD_KEY, String(Date.now()))
           location.reload()
         }
       } catch {
         /* sin almacenamiento: se muestra el aviso */
       }
     }
+    else reportError(error)
     console.error(error)
   }
 

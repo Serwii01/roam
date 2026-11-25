@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { dismissFailed, sync, useOutbox } from '../lib/outbox'
 import { Icon } from './Icon'
 
@@ -27,6 +28,11 @@ export function OfflineStatus() {
               ? `${pending === 1 ? 'Un cambio se guardó' : `${pending} cambios se guardaron`} en este móvil y se ${pending === 1 ? 'enviará' : 'enviarán'} solos en cuanto haya conexión. No cierres sesión hasta entonces.`
               : 'Puedes ver tus viajes y seguir apuntando paradas, sitios, gastos y fotos: se enviarán al volver la conexión.'}
           </p>
+          {pending > 0 && (
+            <Link to="/app/pendientes" className="btn btn-ghost mt-3 w-full" onClick={() => setOpen(false)}>
+              <Icon name="list" size={18} /> Ver los cambios
+            </Link>
+          )}
           {online && pending > 0 && (
             <button className="btn btn-dark mt-3 w-full" disabled={syncing} onClick={() => void sync()}>
               <Icon name="sync" size={18} /> Enviar ahora
@@ -55,6 +61,9 @@ export function SyncErrors() {
               <li key={i}>{f}</li>
             ))}
           </ul>
+          <Link to="/app/pendientes" className="mt-2 inline-block font-semibold underline" onClick={dismissFailed}>
+            Ver y reintentar
+          </Link>
         </div>
         <button aria-label="Cerrar" className="-m-1 p-1" onClick={dismissFailed}>
           <Icon name="close" size={20} />

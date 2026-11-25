@@ -12,7 +12,8 @@ export interface SightOps {
   remove: (s: Sight) => void
 }
 
-export const today = () => new Date().toISOString().slice(0, 10)
+// La fecha del móvil: en UTC, de madrugada en España aún era ayer.
+export { localDate as today } from '../../lib/today'
 
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (

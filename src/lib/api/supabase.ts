@@ -4,7 +4,7 @@ import type { Airport, AppNotification, Expense, ExpenseChange, InvitePreview, P
 import { prepareImage, THUMB_MAX } from '../images'
 import { photoLinksChanged } from '../photoLinks'
 import { flushNotifications, notifyJoin, setSaveSubscription } from '../push'
-import { must, supabase } from '../supabase'
+import { must, storageError, supabase } from '../supabase'
 import { ALL_NOTIFICATIONS, type Api, type NotificationPrefs } from './types'
 
 const BUCKET = 'trip-photos'
@@ -126,6 +126,18 @@ const sortTrip = ({ trip_members, ...t }: TripRow): TripWithStops => ({
   sights: [...(t.sights ?? [])].sort((a, b) => (a.day ?? '').localeCompare(b.day ?? '') || (a.time ?? '99').localeCompare(b.time ?? '99') || a.position - b.position || a.created_at.localeCompare(b.created_at)),
 })
 
+/** Todas las filas de una tabla que deja ver RLS, por páginas (la API corta en 1.000). `key`: columna única para ordenar. */
+async function allRows(table: string, key: string, columns = '*', only?: [column: string, value: string]) {
+  const PAGE = 1000
+  const out: unknown[] = []
+  for (let start = 0; ; start += PAGE) {
+    const query = supabase.from(table).select(columns)
+    const rows = must(await (only ? query.eq(only[0], only[1]) : query).order(key).range(start, start + PAGE - 1)) as unknown[]
+    out.push(...rows)
+    if (rows.length < PAGE) return out
+  }
+}
+
 export const supabaseApi: Api = {
   async listCountries() {
     return must(await supabase.from('countries').select('*').order('name'))
@@ -195,8 +207,11 @@ export const supabaseApi: Api = {
   },
   async getTrip(id) {
     const row = must(await supabase.from('trips').select(TRIP_SELECT).eq('id', id).maybeSingle()) as TripRow | null
-    if (row) await signPhotos((row.photos ?? []).map((p) => p.path))
-    return row && sortTrip(row)
+    if (!row) return null
+    const trip = sortTrip(row)
+    // Las primeras: el resto se firma cuando sale en pantalla (PhotoImg y la galería, por páginas).
+    await signPhotos(trip.photos.slice(0, 60).map((p) => p.path))
+    return trip
   },
   async createTrip(fields) {
     return must(await supabase.from('trips').insert(fields).select().single())
@@ -325,8 +340,10 @@ export const supabaseApi: Api = {
     const rows = must(
       await supabase.from('trips').select(TRIP_SELECT).in('user_id', userIds).eq('status', 'done').order('start_date', { ascending: false, nullsFirst: false }).limit(24),
     ) as TripRow[]
-    await signPhotos(rows.flatMap((t) => (t.photos ?? []).map((p) => p.path)))
-    return rows.map(sortTrip)
+    const trips = rows.map(sortTrip)
+    // Solo las portadas, como en listTrips.
+    await signPhotos(trips.flatMap((t) => t.photos.slice(0, 1).map((p) => p.path)))
+    return trips
   },
 
   async listPacking(tripId) {
@@ -429,7 +446,7 @@ export const supabaseApi: Api = {
     const image = await prepareImage(file)
     const up = await supabase.storage.from(DOCS).upload(path, image, { contentType: 'image/jpeg', upsert: false })
     // Al reenviar la cola puede que ya hubiera llegado: no es un error.
-    if (up.error && !/exists|duplicate/i.test(up.error.message)) throw new Error(up.error.message)
+    if (up.error && !/exists|duplicate/i.test(up.error.message)) throw storageError(up.error)
     return path
   },
   async deleteReceipt(path) {
@@ -441,14 +458,15 @@ export const supabaseApi: Api = {
     return data.signedUrl
   },
 
-  async uploadPhoto(tripId, file, stopId) {
-    const { data: auth } = await supabase.auth.getUser()
-    if (!auth.user) throw new Error('Sin sesión')
+  async uploadPhoto(tripId, file, stopId, id = crypto.randomUUID()) {
+    const owner = (await supabase.auth.getSession()).data.session?.user.id
+    if (!owner) throw new Error('Sin sesión')
     // HEIC → JPEG, máx. 1600 px y sin EXIF/GPS: una foto de móvil de 3-10 MB queda en unos 200-350 KB.
     const small = await prepareImage(file)
-    const path = `${auth.user.id}/${tripId}/${crypto.randomUUID()}.jpg`
+    const path = `${owner}/${tripId}/${id}.jpg`
     const up = await supabase.storage.from(BUCKET).upload(path, small, { contentType: 'image/jpeg', upsert: false, cacheControl: '31536000' })
-    if (up.error) throw new Error(up.error.message)
+    // Al reenviar la cola puede que ya hubiera llegado: no es un error.
+    if (up.error && !/exists|duplicate/i.test(up.error.message)) throw storageError(up.error)
     // Miniatura para las cuadrículas: si falla, se usa la foto entera.
     try {
       const thumb = await prepareImage(small, THUMB_MAX)
@@ -456,13 +474,14 @@ export const supabaseApi: Api = {
     } catch {
       /* sin miniatura */
     }
-    return must(await supabase.from('photos').insert({ trip_id: tripId, stop_id: stopId ?? null, path }).select().single())
+    return must(await supabase.from('photos').insert({ id, trip_id: tripId, stop_id: stopId ?? null, path }).select().single())
   },
   async deletePhoto(photo) {
+    // El archivo, después: si la foto no se puede borrar, no se queda rota.
+    must(await supabase.from('photos').delete().eq('id', photo.id))
     await supabase.storage.from(BUCKET).remove([photo.path, thumbOf(photo.path)])
     signed.delete(photo.path)
     signed.delete(thumbOf(photo.path))
-    must(await supabase.from('photos').delete().eq('id', photo.id))
   },
   photoUrl(path) {
     // Las fotos se firman al cargar los viajes (listTrips/getTrip); aquí solo se lee el enlace vigente.
@@ -521,7 +540,7 @@ export const supabaseApi: Api = {
     const channel = supabase.channel(`${tripId ? `trip-${tripId}` : `user-${userId}`}-${crypto.randomUUID()}`)
     if (tripId) {
       channel.on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'expense_history', filter: `trip_id=eq.${tripId}` }, onChange)
-      channel.on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'trip_budgets', filter: `trip_id=eq.${tripId}` }, onChange)
+      channel.on('postgres_changes', { event: '*', schema: 'public', table: 'trip_budgets', filter: `trip_id=eq.${tripId}` }, onChange)
     }
     if (userId) channel.on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${userId}` }, onChange)
     channel.subscribe()
@@ -557,19 +576,49 @@ export const supabaseApi: Api = {
       supabaseApi.getProfile(userId),
       supabaseApi.listPassports(),
       supabaseApi.listTrips(userId),
-      supabase.from('user_countries').select('country_code').eq('user_id', userId),
-      supabase.from('user_subdivisions').select('subdivision_code').eq('user_id', userId),
+      allRows('user_countries', 'country_code', 'country_code', ['user_id', userId]),
+      allRows('user_subdivisions', 'subdivision_code', 'subdivision_code', ['user_id', userId]),
       supabaseApi.listWishlist(),
     ])
-    const [expenses, budgets] = await Promise.all([supabase.from('expenses').select('*'), supabase.from('trip_budgets').select('*')])
+    // Sin claves ni enlaces secretos (claves de los avisos, enlace del calendario y de las invitaciones).
+    const [auth, expenses, budgets, history, notifications, lodgings, legs, packing, documents, following, prefs, devices, calendar, invites] = await Promise.all([
+      supabase.auth.getUser(),
+      allRows('expenses', 'id'),
+      allRows('trip_budgets', 'trip_id'),
+      allRows('expense_history', 'id'),
+      allRows('notifications', 'id', 'id, trip_id, kind, title, body, url, created_at, sent_at, read_at', ['user_id', userId]),
+      allRows('lodgings', 'id'),
+      allRows('leg_details', 'stop_id'),
+      allRows('packing_items', 'id'),
+      allRows('trip_documents', 'id'),
+      allRows('follows', 'followee', 'followee, created_at', ['follower', userId]),
+      allRows('notification_prefs', 'user_id', '*', ['user_id', userId]),
+      allRows('push_subscriptions', 'id', 'id, endpoint, user_agent, created_at', ['user_id', userId]),
+      allRows('calendar_feeds', 'user_id', 'created_at', ['user_id', userId]),
+      allRows('trip_invites', 'token', 'trip_id, role, expires_at, max_uses, uses, revoked, created_at', ['created_by', userId]),
+    ])
+    if (auth.error) throw new Error(auth.error.message)
+    const { user } = auth.data
     return {
+      account: { email: user.email, created_at: user.created_at },
       profile,
       passports,
       trips,
-      expenses: must(expenses),
-      budgets: must(budgets),
-      marked_countries: must(countries),
-      marked_subdivisions: must(subdivisions),
+      expenses,
+      budgets,
+      expense_history: history,
+      notifications,
+      lodgings,
+      leg_details: legs,
+      packing,
+      documents,
+      following,
+      notification_prefs: prefs,
+      push_devices: devices,
+      calendar_feed: calendar,
+      invites,
+      marked_countries: countries,
+      marked_subdivisions: subdivisions,
       wishlist,
     }
   },
@@ -577,11 +626,12 @@ export const supabaseApi: Api = {
     // Primero los archivos (Storage no se vacía con el borrado en cascada de la base de datos).
     // Las suyas y las de los viajes que creó (al borrarse la cuenta, esos viajes desaparecen con sus fotos).
     const owned = (must(await supabase.from('trips').select('id').eq('user_id', userId)) as { id: string }[]).map((t) => t.id)
-    const filter = owned.length ? `user_id.eq.${userId},trip_id.in.(${owned.join(',')})` : `user_id.eq.${userId}`
-    const photos = must(await supabase.from('photos').select('path').or(filter)) as Pick<Photo, 'path'>[]
-    for (let i = 0; i < photos.length; i += 100) {
-      const { error } = await supabase.storage.from(BUCKET).remove(photos.slice(i, i + 100).map((p) => p.path))
-      if (error) throw new Error(error.message)
+    const photos = (await allRows('photos', 'id', 'id, path', ['user_id', userId])) as Pick<Photo, 'path'>[]
+    for (const id of owned) photos.push(...((await allRows('photos', 'id', 'id, path', ['trip_id', id])) as Pick<Photo, 'path'>[]))
+    const paths = [...new Set(photos.flatMap((p) => [p.path, thumbOf(p.path)]))]
+    for (let i = 0; i < paths.length; i += 100) {
+      const { error } = await supabase.storage.from(BUCKET).remove(paths.slice(i, i + 100))
+      if (error) throw storageError(error)
     }
     if (owned.length) {
       const docs = must(await supabase.from('trip_documents').select('path').in('trip_id', owned)) as { path: string }[]

@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import type { Provider } from '@supabase/supabase-js'
 import { api, DEMO_MODE } from './api'
 import { DEMO_USER_ID } from './api/demo-data'
-import { isNetworkError, setOutboxUser } from './outbox'
+import { isNetworkError, setOutboxUser, setSessionCheck } from './outbox'
 import { unsubscribePush } from './push'
 import { clearLocalData } from './queryClient'
 import { supabase } from './supabase'
@@ -33,6 +33,8 @@ export const OAUTH_PROVIDERS: { id: Provider; label: string }[] = ((import.meta.
   .map((p) => p.trim())
   .filter(Boolean)
   .map((id) => ({ id: id as Provider, label: PROVIDER_NAMES[id] ?? id[0].toUpperCase() + id.slice(1) }))
+
+setSessionCheck(async () => !!(await supabase.auth.getSession()).data.session)
 
 const DEMO_KEY = 'rumbo-demo-session'
 const redirectTo = () => `${location.origin}/app`
@@ -170,7 +172,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch {
         /* sin red: la suscripción ya no existe en el navegador y el servidor la borrará al fallar el envío */
       }
-      await supabase.auth.signOut()
+      const { error } = await supabase.auth.signOut()
+      if (!error) return
+      // Sin red Supabase no cierra la sesión: se quita de este móvil, que es lo que se ha pedido.
+      try {
+        localStorage.removeItem((supabase.auth as unknown as { storageKey: string }).storageKey)
+      } catch {
+        /* sin almacenamiento: no hay sesión guardada */
+      }
+      setUser(null)
     },
   }
 

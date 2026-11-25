@@ -195,7 +195,7 @@ function MyData({ userId, username, onDeleted }: { userId: string; username: str
       <div>
         <div className="font-display font-semibold">Tus datos</div>
         <p className="text-sm text-ink-soft">
-          Descarga una copia de todo lo que has guardado (perfil, pasaportes, viajes, paradas, países marcados y deseos) o borra tu cuenta.
+          Descarga una copia de todo lo que has guardado (perfil, pasaportes, viajes, gastos y su historial, avisos, países marcados y deseos) o borra tu cuenta.
         </p>
       </div>
       <ErrorNote error={error} />

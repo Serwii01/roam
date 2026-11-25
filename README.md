@@ -6,8 +6,9 @@ App web para registrar viajes y rutas, entre Wanderlog/Wandria y Been. Tiene map
 
 | Pieza | Para qué |
 | --- | --- |
-| React + Vite + TypeScript + Tailwind v4 | Web estática (Cloudflare Pages, Vercel o Netlify) |
-| Supabase (Postgres + Auth + Storage) | Base de datos, cuentas (email, OAuth más adelante) y fotos |
+| React + Vite + TypeScript + Tailwind v4 | Web estática e instalable (PWA), en Vercel |
+| Funciones de Vercel (`api/`, en JavaScript) | Vistas previas al compartir (`share.js`, `og.js`), suscripción de calendario (`calendar.js`) y avisos en el móvil con un cron diario (`push.js`) |
+| Supabase (Postgres + Auth + Storage) | Base de datos, cuentas (email y, si se activa, Google u otro proveedor OAuth) y fotos |
 | MapLibre GL + OpenFreeMap | Mapas vectoriales y globo 3D, sin API key |
 | Photon / Nominatim (OpenStreetMap) | Búsqueda de lugares y códigos ISO de región/provincia |
 | OurAirports, ISO 3166-2 (Debian), Natural Earth | 249 países, 5.046 subdivisiones, 5.332 aeropuertos y fronteras |
@@ -62,7 +63,7 @@ Después, en Vercel pon `VITE_OAUTH_PROVIDERS=google` (Production y Preview) y v
 4. En Supabase → **Authentication → URL Configuration**: pon esa URL como **Site URL** y añade en **Redirect URLs** `https://roam-xxxx.vercel.app/**`.
 5. Cada `git push` a `main` vuelve a desplegar automáticamente.
 
-> El plan gratuito *Hobby* de Vercel es para uso no comercial: perfecto para la beta. Si algún día cobras, pasa a *Pro* o muévelo a Cloudflare Pages (el proyecto ya incluye `public/_headers` y `_redirects`).
+> El plan gratuito *Hobby* de Vercel es para uso no comercial: perfecto para la beta. Si algún día cobras, pasa a *Pro* o muévelo a Cloudflare Pages (el proyecto ya incluye `public/_headers` y `_redirects`, pero las funciones de `api/` y el cron son de Vercel: habría que adaptarlos).
 
 ## App para Android e iOS (PWA)
 
@@ -90,7 +91,19 @@ Cada día del plan con sitios tiene el botón «Ruta del día en Google Maps» (
 
 ### Avisos en el móvil
 
-En *Perfil y ajustes → Avisos en el móvil* cada móvil o navegador los activa (en iPhone, solo con la app instalada, iOS 16.4+). Cada mañana (cron de Vercel a las 8:00 UTC: 9:00 en invierno y 10:00 en verano en España) `api/push.js` pide a Supabase los avisos del día con `due_notifications()` (migración `20261026000000_push_notifications.sql`) y los envía: vuelos, trenes, autobuses y barcos del día siguiente, entradas al alojamiento y pasaporte a 60, 30 y 7 días de un viaje fuera de la UE. Al unirse alguien a un viaje, el resto recibe un aviso al momento. Cada usuario elige qué avisos quiere; el service worker los muestra con `public/push-sw.js`.
+Todos los tipos de aviso vienen activados, pero el navegador exige dar permiso con un toque: la app lo propone al entrar (`src/components/PushPrompt.tsx`; con «Ahora no», otra vez a la semana) y después mantiene sola la suscripción de ese móvil. En iPhone, solo con la app instalada (iOS 16.4+). En *Perfil y ajustes → Avisos en el móvil* se activan o desactivan en ese móvil, se elige qué tipos llegan (vale para todos los móviles de la cuenta) y se envía uno de prueba.
+
+| Cuándo | Avisos |
+| --- | --- |
+| Al momento | Gastos que un compañero apunta, cambia o borra y que te tocan; pagos, confirmaciones y cierre de cuentas; alguien se une a un viaje o un viaje compartido pasa a realizado |
+| Cada mañana | Vuelos, trenes, autobuses y barcos del día siguiente; entradas al alojamiento; pasaporte a 60, 30 y 7 días de un viaje fuera de la UE; recuerdos |
+| Cada mañana, recordatorios | Deudas a 1, 4, 10 y 30 días de acabar el viaje; pagos por confirmar a los 2 y 7 días; gastos de ayer sin apuntar durante el viaje. Solo en viajes con compañeros con cuenta y con las cuentas abiertas (`src/lib/reminders.js`) |
+
+- **Gastos y pagos:** los crean los disparadores de la base de datos (migración `20261124000000_expense_activity.sql`) en la tabla `notifications`. Tras guardar, la app llama a `/api/push?action=flush`, que los envía; varios gastos del mismo viaje llegan juntos (`src/lib/notifyGroup.js`).
+- **Los de cada mañana:** el cron de Vercel (8:00 UTC: 9:00 en invierno y 10:00 en verano en España) llama a `/api/push?action=daily`, que guarda en `notifications` los de `daily_notifications()` (migración `20261125000000_full_inbox.sql`) y los recordatorios, envía lo pendiente y borra lo que tenga más de 60 días.
+- **Compañeros:** al unirse alguien o pasar un viaje a realizado, la app llama a `/api/push` (`join` y `done`), que guarda el aviso en `notifications` y lo envía; el mismo aviso, como mucho una vez al día.
+
+**Bandeja** (campana, `/app/avisos`, `src/pages/Notifications.tsx`): enseña los últimos 60 avisos de `notifications` y marca los que no se han leído, también en el icono de la app instalada si el sistema lo admite. Se guardan todos, aunque no haya ningún móvil suscrito o se desactive ese tipo: las preferencias solo deciden qué llega al móvil (`claim_notifications()`). El service worker muestra los avisos con `public/push-sw.js`.
 
 Variables en Vercel: `VITE_VAPID_PUBLIC_KEY` (Config), `VAPID_PRIVATE_KEY`, `SUPABASE_SERVICE_ROLE_KEY` y `CRON_SECRET` (Secret). Las claves VAPID se generan con `npx web-push generate-vapid-keys`.
 
@@ -116,7 +129,7 @@ En la página de cada viaje con al menos dos paradas, «Revive el viaje» («Ver
 
 ### Recuerdos
 
-El día que se cumplen años de una llegada de un viaje realizado, el inicio enseña «Hace 3 años llegabas a Estambul» con su foto (`src/lib/memories.ts`) y llega un aviso por la mañana (`due_notifications()`, migración `20261030000000_memories.sql`), como mucho uno al día. Los dos abren la repetición del viaje. No cuentan la ciudad de salida ni la vuelta a casa, y van primero las paradas con fotos y las más antiguas. El aviso es solo texto: las fotos son privadas y sus enlaces caducan. Para ver otro día en el inicio, `?fecha=AAAA-MM-DD`.
+El día que se cumplen años de una llegada de un viaje realizado, el inicio enseña «Hace 3 años llegabas a Estambul» con su foto (`src/lib/memories.ts`) y llega un aviso por la mañana (`daily_notifications()`; nació en la migración `20261030000000_memories.sql`), como mucho uno al día. Los dos abren la repetición del viaje. No cuentan la ciudad de salida ni la vuelta a casa, y van primero las paradas con fotos y las más antiguas. El aviso es solo texto: las fotos son privadas y sus enlaces caducan. Para ver otro día en el inicio, `?fecha=AAAA-MM-DD`.
 
 ### Sello al llegar
 
@@ -170,17 +183,21 @@ Para probarla en local: `npm run build && npm run preview` (el service worker no
 - **Nominatim:** pon `VITE_CONTACT_EMAIL`. Si la app crece, usa un geocodificador propio o de pago.
 - **Licencias de terceros:** en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) y en `/creditos`.
 
+- **Errores:** se registran sin datos personales en la tabla `error_log` (migración `20261126000000_error_log.sql`, `src/lib/errorLog.ts`); se miran en el panel de Supabase y se borran a los 30 días.
+
 ## Scripts
 
 - `npm run data`: vuelve a descargar las fuentes abiertas y regenera `supabase/seed.sql`, `public/geo/regions/*.json` y `public/data/*.json`.
 - `npm run icons`: recalcula los iconos usados y descarga la fuente recortada a `src/assets/fonts` (se ejecuta en cada build).
 - `npm run avatars`: genera los monigotes de `public/avatars`.
 - `npm run test:db`: ejecuta la migración y el seed en un Postgres embebido (PGlite) y comprueba las políticas RLS entre usuarios.
+- `npm run test:e2e`: recorridos completos en modo demo con Playwright (en Windows, con el Edge instalado; en la CI, con Chromium).
 
 ## Estructura
 
 - `supabase/migrations/`: esquema, RLS, vistas de lugares visitados, búsqueda de aeropuertos cercanos y bucket de fotos.
 - `src/lib/api/`: interfaz de datos con dos implementaciones, `supabase.ts` (real) y `demo.ts` (navegador).
+- `api/`: funciones de Vercel; `vercel.json` define sus rutas y el cron.
 - `src/lib/stats.ts` y `src/lib/badges.ts`: estadísticas, rangos, insignias y sellos.
 - `src/components/WorldMap.tsx`: mapa mundial (2D/3D/calor, países, rutas, pines). `RegionMap.tsx` es el mapa por país.
 - `src/pages/`: portada, acceso, Explorador & Mapa, Bitácora, Viaje, Editor, Pasaporte & Badges, Países, País, Bucket List y Ajustes.

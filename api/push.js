@@ -2,10 +2,10 @@
 //  · ?action=flush — la app, tras guardar un gasto o un pago: envía los avisos que la base de datos ha creado con los
 //    cambios de esa persona (disparadores de 20261124000000_expense_activity.sql).
 //  · ?action=daily — la llama el cron de Vercel cada mañana (vercel.json) con CRON_SECRET: guarda los avisos del día
-//    (due_notifications() y los recordatorios de reminders.js) y envía todo lo que quede pendiente.
+//    (daily_notifications() y los recordatorios de reminders.js) y envía todo lo que quede pendiente.
 //  · ?action=test  — «Enviar un aviso de prueba» desde Ajustes, con la sesión del usuario.
-//  · ?action=join  — al aceptar una invitación: avisa al resto del viaje de que alguien se ha unido.
-//  · ?action=done  — el creador marca un viaje compartido como realizado: avisa a los compañeros.
+//  · ?action=join  — al aceptar una invitación: guarda y envía al resto del viaje el aviso de que alguien se ha unido.
+//  · ?action=done  — el creador marca un viaje compartido como realizado: lo mismo para los compañeros.
 // Lee y escribe en Supabase con la clave de servicio (SUPABASE_SERVICE_ROLE_KEY), que solo vive en Vercel.
 // En JavaScript y en Node (no Edge): web-push usa el cifrado de Node.
 import webpush from 'web-push'
@@ -43,31 +43,65 @@ async function sessionUser(req) {
 
 const inList = (ids) => `in.(${ids.map((x) => `"${x}"`).join(',')})`
 
-/** Envía `message` a todos los móviles de esos usuarios; borra las suscripciones que ya no existen. */
-async function sendTo(userIds, message) {
-  if (!userIds.length) return 0
-  const subs = await admin(`push_subscriptions?select=id,user_id,endpoint,p256dh,auth&user_id=${inList([...new Set(userIds)])}`)
+const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size))
+
+// Supabase devuelve como mucho 1.000 filas por petición, sin avisar de que hay más: se pide por páginas.
+const PAGE = 500
+/** Todas las filas de una consulta; `order` son columnas que no se repiten, para que las páginas no se solapen. */
+async function allRows(path, order, init) {
+  const out = []
+  for (;;) {
+    const rows = await admin(`${path}${path.includes('?') ? '&' : '?'}order=${order}&limit=${PAGE}&offset=${out.length}`, init)
+    out.push(...rows)
+    if (rows.length < PAGE) return out
+  }
+}
+
+/** Envía cada mensaje a todos los móviles de su usuario; borra las suscripciones que ya no existen. */
+async function sendAll(messages) {
+  const byUser = new Map()
+  for (const ids of chunks([...new Set(messages.map((m) => m.user_id))], 100))
+    for (const s of await allRows(`push_subscriptions?select=id,user_id,endpoint,p256dh,auth&user_id=${inList(ids)}`, 'id')) byUser.set(s.user_id, [...(byUser.get(s.user_id) ?? []), s])
   let sent = 0
-  await Promise.all(
-    subs.map(async (s) => {
-      try {
-        await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(message), { TTL: 12 * 3600, urgency: 'high' })
-        sent++
-      } catch (e) {
-        // 404/410: el usuario quitó el permiso o desinstaló la app.
-        if (e.statusCode === 404 || e.statusCode === 410) await admin(`push_subscriptions?id=eq.${s.id}`, { method: 'DELETE' }).catch(() => {})
-      }
-    }),
-  )
+  const jobs = messages.flatMap(({ user_id, title, body, url, tag }) => (byUser.get(user_id) ?? []).map((s) => [s, JSON.stringify({ title, body, url, tag })]))
+  // De 20 en 20, para no abrir cientos de conexiones a la vez.
+  for (const part of chunks(jobs, 20))
+    await Promise.all(
+      part.map(async ([s, payload]) => {
+        try {
+          await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload, { TTL: 12 * 3600, urgency: 'high' })
+          sent++
+        } catch (e) {
+          // 404/410: el usuario quitó el permiso o desinstaló la app.
+          if (e.statusCode === 404 || e.statusCode === 410) await admin(`push_subscriptions?id=eq.${s.id}`, { method: 'DELETE' }).catch(() => {})
+        }
+      }),
+    )
   return sent
 }
 
-/** Reclama los avisos pendientes (de una persona o de todos) y los envía, juntando varios gastos del mismo viaje. */
+/** Reclama los avisos pendientes (de una persona o de todos), por lotes, y los envía juntando varios gastos del mismo viaje. */
 async function sendPending(actor) {
-  const rows = await admin('rpc/claim_notifications', { method: 'POST', body: JSON.stringify(actor ? { actor } : {}) })
-  let sent = 0
-  for (const n of groupNotifications(rows)) sent += await sendTo([n.user_id], { title: n.title, body: n.body, url: n.url, tag: n.tag })
-  return sent
+  const rows = []
+  for (;;) {
+    const batch = await admin('rpc/claim_notifications', { method: 'POST', body: JSON.stringify(actor ? { actor } : {}) })
+    rows.push(...batch)
+    // claim_notifications() da hasta 500 cada vez.
+    if (batch.length < PAGE) break
+  }
+  return sendAll(groupNotifications(rows))
+}
+
+/** Guarda avisos en la bandeja. Los que ya están (dedupe es único) se ignoran: repetir la llamada no los repite. */
+async function store(rows) {
+  for (const part of chunks(rows, PAGE)) await admin('notifications?on_conflict=dedupe', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' }, body: JSON.stringify(part) })
+}
+
+/** Aviso de `actor` a los compañeros de un viaje: a la bandeja de todos y al móvil de quien no lo haya desactivado. */
+async function notifyPeople(actor, people, message) {
+  const today = todayInSpain()
+  await store([...new Set(people)].map((id) => ({ user_id: id, actor_id: actor, kind: 'social', ...message, dedupe: `${today}:${id}:${message.tag}` })))
+  return sendPending(actor)
 }
 
 async function flush(req, res) {
@@ -79,7 +113,7 @@ async function flush(req, res) {
 /** Todo lo que hace falta para los recordatorios: viajes compartidos en marcha o recién terminados y sus cuentas. */
 async function reminderData(today) {
   const since = new Date(Date.parse(`${today}T00:00:00Z`) - 31 * 86_400_000).toISOString().slice(0, 10)
-  const trips = await admin(`trips?select=id,title,user_id,start_date,end_date,companions&end_date=gte.${since}&start_date=lte.${today}`)
+  const trips = await allRows(`trips?select=id,title,user_id,start_date,end_date,companions&end_date=gte.${since}&start_date=lte.${today}`, 'id')
   if (!trips.length) return []
   const out = []
   // De 40 en 40 viajes: la lista de ids va en la dirección de la petición.
@@ -87,9 +121,9 @@ async function reminderData(today) {
     const part = trips.slice(i, i + 40)
     const ids = inList(part.map((t) => t.id))
     const [members, expenses, budgets] = await Promise.all([
-      admin(`trip_members?select=trip_id,user_id&trip_id=${ids}`),
-      admin(`expenses?select=*&trip_id=${ids}&limit=10000`),
-      admin(`trip_budgets?select=trip_id,currency,closed_at&trip_id=${ids}`),
+      allRows(`trip_members?select=trip_id,user_id&trip_id=${ids}`, 'trip_id,user_id'),
+      allRows(`expenses?select=*&trip_id=${ids}`, 'id'),
+      allRows(`trip_budgets?select=trip_id,currency,closed_at&trip_id=${ids}`, 'trip_id'),
     ])
     for (const t of part)
       out.push({
@@ -108,7 +142,7 @@ const todayInSpain = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/
 async function daily(req, res) {
   if (!process.env.CRON_SECRET || req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) return res.status(401).json({ error: 'No autorizado' })
   const today = req.query.today && /^\d{4}-\d{2}-\d{2}$/.test(req.query.today) ? req.query.today : todayInSpain()
-  const due = await admin('rpc/due_notifications', { method: 'POST', body: JSON.stringify({ today }) })
+  const due = await allRows('rpc/daily_notifications', 'user_id,tag', { method: 'POST', body: JSON.stringify({ today }) })
   const rows = [
     ...due.map((n) => ({
       user_id: n.user_id,
@@ -123,23 +157,26 @@ async function daily(req, res) {
     })),
     ...reminders(await reminderData(today), today).map((n) => ({ ...n, dedupe: `${today}:${n.user_id}:${n.tag}` })),
   ]
-  // Si el cron se repite el mismo día, los que ya están se ignoran (dedupe es único).
-  if (rows.length) await admin('notifications?on_conflict=dedupe', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' }, body: JSON.stringify(rows) })
+  // Si el cron se repite el mismo día, los que ya están se ignoran.
+  await store(rows)
   const sent = await sendPending(null)
   // La bandeja guarda dos meses.
   await admin(`notifications?created_at=lt.${new Date(Date.now() - 60 * 86_400_000).toISOString()}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } })
+  // Y el registro de errores, uno. Si falla, los avisos ya han salido.
+  await admin(`error_log?day=lt.${new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10)}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }).catch(() => {})
   return res.status(200).json({ today, due: rows.length, sent })
 }
 
 async function test(req, res) {
   const user = await sessionUser(req)
   if (!user) return res.status(401).json({ error: 'Sin sesión' })
-  const sent = await sendTo([user.id], {
+  const sent = await sendAll([{
+    user_id: user.id,
     title: 'Avisos de ROAM activados',
     body: 'Así te llegarán los gastos y pagos de tus compañeros, los vuelos del día siguiente y los recordatorios.',
     url: '/app/ajustes#avisos',
     tag: 'test',
-  })
+  }])
   return res.status(200).json({ sent })
 }
 
@@ -155,13 +192,15 @@ async function join(req, res) {
   const others = (await admin(`trip_members?select=user_id&trip_id=eq.${tripId}`)).map((m) => m.user_id)
   const people = [trip.user_id, ...others].filter((id) => id !== user.id)
   if (!people.length) return res.status(200).json({ sent: 0 })
-  const off = new Set((await admin(`notification_prefs?select=user_id&social=eq.false&user_id=${inList(people)}`)).map((p) => p.user_id))
   const [profile] = await admin(`profiles?select=display_name,username&id=eq.${user.id}`)
   const who = profile?.display_name || profile?.username || 'Alguien'
-  const sent = await sendTo(
-    people.filter((id) => !off.has(id)),
-    { title: `${who} se ha unido a «${trip.title}»`, body: 'Ya puede ver y editar el viaje contigo.', url: `/app/viajes/${tripId}`, tag: `join-${tripId}-${user.id}` },
-  )
+  const sent = await notifyPeople(user.id, people, {
+    trip_id: tripId,
+    title: `${who} se ha unido a «${trip.title}»`,
+    body: 'Ya puede ver y editar el viaje contigo.',
+    url: `/app/viajes/${tripId}`,
+    tag: `join-${tripId}-${user.id}`,
+  })
   return res.status(200).json({ sent })
 }
 
@@ -176,13 +215,15 @@ async function done(req, res) {
   if (trip.status !== 'done') return res.status(200).json({ sent: 0 })
   const people = (await admin(`trip_members?select=user_id&trip_id=eq.${tripId}`)).map((m) => m.user_id)
   if (!people.length) return res.status(200).json({ sent: 0 })
-  const off = new Set((await admin(`notification_prefs?select=user_id&social=eq.false&user_id=${inList(people)}`)).map((p) => p.user_id))
   const [profile] = await admin(`profiles?select=display_name,username&id=eq.${user.id}`)
   const who = profile?.display_name || profile?.username || 'Quien lo creó'
-  const sent = await sendTo(
-    people.filter((id) => !off.has(id)),
-    { title: `«${trip.title}» ya es un viaje realizado`, body: `${who} lo ha marcado como hecho: ya cuenta en tu mapa, tu pasaporte y tu perfil.`, url: `/app/viajes/${tripId}`, tag: `done-${tripId}` },
-  )
+  const sent = await notifyPeople(user.id, people, {
+    trip_id: tripId,
+    title: `«${trip.title}» ya es un viaje realizado`,
+    body: `${who} lo ha marcado como hecho: ya cuenta en tu mapa, tu pasaporte y tu perfil.`,
+    url: `/app/viajes/${tripId}`,
+    tag: `done-${tripId}`,
+  })
   return res.status(200).json({ sent })
 }
 

@@ -54,7 +54,7 @@ export function TitleEdit({ title, onSave }: { title: string; onSave: (t: string
   )
 }
 
-export function MoreMenu({ tripId, owner, deleting, onDelete, onLeave }: { tripId: string; owner: boolean; deleting: boolean; onDelete: () => void; onLeave: () => void }) {
+export function MoreMenu({ tripId, owner, deleting, onDuplicate, onDelete, onLeave }: { tripId: string; owner: boolean; deleting: boolean; onDuplicate: () => void; onDelete: () => void; onLeave: () => void }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -90,6 +90,17 @@ export function MoreMenu({ tripId, owner, deleting, onDelete, onLeave }: { tripI
           <Link to={`/app/viajes/${tripId}/editar`} className={item} role="menuitem">
             <Icon name="edit_note" size={18} /> Abrir el asistente completo
           </Link>
+          <button
+            type="button"
+            role="menuitem"
+            className={item}
+            onClick={() => {
+              setOpen(false)
+              onDuplicate()
+            }}
+          >
+            <Icon name="content_copy" size={18} /> Duplicar viaje
+          </button>
           <button
             type="button"
             role="menuitem"

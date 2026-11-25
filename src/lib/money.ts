@@ -24,10 +24,10 @@ export const EXPENSE_CATEGORIES: Record<ExpenseCategory, { label: string; icon: 
 export const CATEGORY_ORDER = Object.keys(EXPENSE_CATEGORIES) as ExpenseCategory[]
 
 /** Moneda de los países más visitados (el resto usa la del viaje por defecto). */
-const EURO = 'AT BE CY DE EE ES FI FR GR HR IE IT LT LU LV MT NL PT SI SK AD MC SM VA ME XK'.split(' ')
+const EURO = 'AT BE BG CY DE EE ES FI FR GR HR IE IT LT LU LV MT NL PT SI SK AD MC SM VA ME XK'.split(' ')
 const COUNTRY_CURRENCY: Record<string, string> = {
   ...Object.fromEntries(EURO.map((c) => [c, 'EUR'])),
-  GB: 'GBP', CH: 'CHF', LI: 'CHF', NO: 'NOK', SE: 'SEK', DK: 'DKK', IS: 'ISK', PL: 'PLN', CZ: 'CZK', HU: 'HUF', RO: 'RON', BG: 'BGN',
+  GB: 'GBP', CH: 'CHF', LI: 'CHF', NO: 'NOK', SE: 'SEK', DK: 'DKK', IS: 'ISK', PL: 'PLN', CZ: 'CZK', HU: 'HUF', RO: 'RON',
   RS: 'RSD', BA: 'BAM', MK: 'MKD', AL: 'ALL', TR: 'TRY', UA: 'UAH', GE: 'GEL', AM: 'AMD', RU: 'RUB',
   US: 'USD', CA: 'CAD', MX: 'MXN', CU: 'CUP', DO: 'DOP', CR: 'CRC', PA: 'USD', GT: 'GTQ', CO: 'COP', PE: 'PEN', CL: 'CLP', AR: 'ARS',
   BR: 'BRL', UY: 'UYU', PY: 'PYG', BO: 'BOB', EC: 'USD', VE: 'VES',
@@ -39,7 +39,7 @@ const COUNTRY_CURRENCY: Record<string, string> = {
 export const currencyForCountry = (cc?: string | null) => (cc ? COUNTRY_CURRENCY[cc] : undefined)
 
 /** Monedas que se ofrecen en el selector (las de la tabla y algunas más). */
-export const CURRENCIES = [...new Set(['EUR', 'USD', 'GBP', ...Object.values(COUNTRY_CURRENCY)])].sort()
+export const CURRENCIES = [...new Set(['EUR', 'USD', 'GBP', 'BGN', ...Object.values(COUNTRY_CURRENCY)])].sort()
 
 const names = (() => {
   try {

@@ -55,13 +55,13 @@ export function datesAfterEdit(stops: Stop[], i: number, date: string | null, en
   return out
 }
 
-/** Días del viaje: de la ida a la vuelta o, si no hay fechas, de la primera a la última fecha de parada (máx. 60). */
-export function tripDays(t: TripWithStops): string[] {
+/** Días del viaje: de la ida a la vuelta o, si no hay fechas, de la primera a la última fecha de parada (máx. 2 años). */
+export function tripDays(t: TripWithStops, max = 731): string[] {
   const dates = t.stops.map((s) => s.arrived_on).filter((d): d is string => !!d).sort()
   const start = t.start_date ?? dates[0]
   const end = t.end_date ?? dates.at(-1) ?? start
   if (!start) return []
-  const n = Math.min(60, Math.max(1, Math.round((Date.parse(end!) - Date.parse(start)) / DAY) + 1))
+  const n = Math.min(max, Math.max(1, Math.round((Date.parse(end!) - Date.parse(start)) / DAY) + 1))
   return Array.from({ length: n }, (_, i) => addDays(start, i))
 }
 

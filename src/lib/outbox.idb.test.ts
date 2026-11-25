@@ -344,3 +344,96 @@ describe('isNetworkError', () => {
     expect(isNetworkError(new Error('permission denied'))).toBe(true)
   })
 })
+
+describe('fallos que no son del cambio', () => {
+  it('con el servidor caído espera en la cola, no se descarta', async () => {
+    online(false)
+    const { api, fake, outbox, state } = await openApp()
+    await api.updateTrip('t1', { title: 'Nuevo' })
+    fake.respond = () => {
+      throw new Error('El servidor no responde ahora mismo. Vuelve a intentarlo en un rato.')
+    }
+    online(true)
+    await outbox.sync()
+    expect(state()).toMatchObject({ pending: 1, failed: [] })
+  })
+
+  it('sin permiso y con sesión vigente se descarta y no bloquea lo demás; sin sesión, espera', async () => {
+    online(false)
+    const { api, fake, outbox, state } = await openApp()
+    await api.updateTrip('ajeno', { title: 'x' })
+    await api.updateTrip('t1', { title: 'y' })
+    fake.respond = (_m, args) => {
+      if (args[0] === 'ajeno') throw new Error('No tienes permiso para guardar esto. Si tu sesión ha caducado, vuelve a entrar.')
+    }
+    online(true)
+    await outbox.sync()
+    expect(state()).toMatchObject({ pending: 2, failed: [] })
+    outbox.setSessionCheck(async () => true)
+    await outbox.sync()
+    expect(state().pending).toBe(0)
+    expect(state().failed).toHaveLength(1)
+  })
+
+  it('reenviar una foto lleva el mismo id', async () => {
+    online(false)
+    const { api, fake, outbox } = await openApp()
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} }))
+    const photo = await api.uploadPhoto('t1', new File(['x'], 'a.jpg'), null)
+    online(true)
+    await outbox.sync()
+    expect(fake.calls[0].args[3]).toBe(photo.id)
+  })
+
+  it('cambiar el presupuesto sin red no reabre las cuentas cerradas', async () => {
+    online(false)
+    const { api, qc } = await openApp()
+    qc.setQueryData(['budget', 't1'], { trip_id: 't1', currency: 'EUR', amount: 1, closed_at: '2026-01-01' })
+    await api.setBudget('t1', { currency: 'EUR', amount: 2 })
+    expect(qc.getQueryData(['budget', 't1'])).toMatchObject({ amount: 2, closed_at: '2026-01-01' })
+  })
+})
+
+describe('dos pestañas', () => {
+  it('lo que apunta una no borra lo de la otra y no se envía dos veces', async () => {
+    online(false)
+    const one = await openApp()
+    const two = await openApp()
+    await one.api.updateTrip('t1', { title: 'uno' })
+    await two.api.updateTrip('t1', { description: 'dos' })
+    online(true)
+    await one.outbox.sync()
+    await two.outbox.sync()
+    expect(one.fake.sent()).toHaveLength(2)
+    expect(two.fake.sent()).toHaveLength(0)
+    expect(two.state().pending).toBe(0)
+  })
+})
+
+describe('pantalla de pendientes', () => {
+  it('lista lo pendiente y se puede descartar', async () => {
+    online(false)
+    const { api, outbox, state } = await openApp()
+    await api.updateTrip('t1', { title: 'x' })
+    const [item] = state().list
+    expect(item.label).toBe('Guardar los datos del viaje')
+    await outbox.discardPending(item.id)
+    expect(state()).toMatchObject({ pending: 0, list: [] })
+  })
+
+  it('lo rechazado sobrevive a cerrar la app y se puede reintentar', async () => {
+    online(false)
+    const first = await openApp()
+    await first.api.updateTrip('t1', { title: 'x' })
+    first.fake.respond = () => {
+      throw new Error('no vale')
+    }
+    online(true)
+    await first.outbox.sync()
+    const again = await openApp()
+    expect(again.state().rejected).toMatchObject([{ error: 'no vale' }])
+    await again.outbox.retryRejected(again.state().rejected[0].id)
+    expect(again.fake.sent()).toEqual(['updateTrip'])
+    expect(again.state()).toMatchObject({ pending: 0, rejected: [] })
+  })
+})

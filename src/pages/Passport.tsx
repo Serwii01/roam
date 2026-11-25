@@ -14,6 +14,7 @@ import { BADGE_CATEGORIES, computeBadges, computeStamps, type BadgeCategory } fr
 import { alpha3 } from '../lib/countries'
 import { CONTINENT_NAMES, type ContinentCode, type Passport } from '../lib/db'
 import { useCountries, usePassports, useProfile, useTravelData } from '../lib/hooks'
+import { localDate } from '../lib/today'
 import { formatKm, isDone, kmByMonth, levelFor, missingContinents } from '../lib/stats'
 import { worldCardData } from '../lib/shareData'
 import { TRANSPORT } from '../lib/transport'
@@ -450,7 +451,7 @@ function PassportDocs({ passports }: { passports: Passport[] }) {
   const qc = useQueryClient()
   const { list } = useCountries()
   const [draft, setDraft] = useState<Partial<Passport> | null>(null)
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localDate()
   const soon = new Date(Date.now() + 180 * 86_400_000).toISOString().slice(0, 10)
   const refresh = () => qc.invalidateQueries({ queryKey: ['passports'] })
   const { name } = useCountries()

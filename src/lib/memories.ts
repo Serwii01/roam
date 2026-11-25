@@ -1,4 +1,4 @@
-// Recuerdos: el día que se cumplen años de una llegada. La misma regla que due_notifications() en Supabase:
+// Recuerdos: el día que se cumplen años de una llegada. La misma regla que daily_notifications() en Supabase:
 // viajes realizados, sin la ciudad de salida ni la vuelta a casa, y primero las paradas con fotos y las más antiguas.
 import type { Photo, Stop, TripWithStops } from './db'
 import { isDone } from './stats'

@@ -15,5 +15,5 @@ const DEMO_FORCED = import.meta.env.VITE_DEMO === '1'
 export const DEMO_MODE = DEMO_FORCED || (!supabaseConfigured && import.meta.env.DEV)
 /** Producción sin Supabase ni demo explícita: la app muestra un aviso de configuración. */
 export const MISCONFIGURED = !DEMO_MODE && !supabaseConfigured
-// En modo demo todo vive ya en el navegador; con Supabase, las escrituras de viaje funcionan también sin conexión.
-export const api: Api = DEMO_MODE ? demoApi : withOffline(supabaseApi)
+// Las escrituras de viaje funcionan también sin conexión. En modo demo pasan por la misma cola, para poder probarla.
+export const api: Api = withOffline(DEMO_MODE ? demoApi : supabaseApi)

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { PhotoImg } from '../PhotoImg'
 import { Icon } from '../Icon'
 import type { ViewerPhoto } from '../PhotoViewer'
 import { Empty, ErrorNote, plural } from '../ui'
@@ -7,6 +8,8 @@ import type { TripWithStops } from '../../lib/db'
 import { IMAGE_ACCEPT, looksLikeImage } from '../../lib/images'
 import { useTravelMutation } from '../../lib/hooks'
 
+const PAGE = 60
+
 export function PhotosTab({
   trip: t,
   gallery,
@@ -14,7 +17,7 @@ export function PhotosTab({
   onOpen,
 }: {
   trip: TripWithStops
-  gallery: (ViewerPhoto & { thumb: string; stopId: string | null; stopName?: string })[]
+  gallery: (ViewerPhoto & { thumb: string; path: string; stopId: string | null; stopName?: string })[]
   participant: boolean
   onOpen: (i: number) => void
 }) {
@@ -35,17 +38,20 @@ export function PhotosTab({
     const problems = [...(files.length > images.length ? ['Solo se suben 10 imágenes cada vez.'] : []), ...failed]
     if (problems.length) throw new Error(problems.join(' '))
   })
+  // Por páginas: con cientos de fotos, pintarlas y firmarlas todas a la vez bloqueaba la pestaña.
+  const [limit, setLimit] = useState(PAGE)
+  const visible = useMemo(() => gallery.slice(0, limit), [gallery, limit])
   // Por parada, en el orden de la ruta; las sueltas al final.
   const groups = useMemo(() => {
-    const g: { key: string; title: string; items: { i: number; url: string; id: string }[] }[] = []
-    gallery.forEach((p, i) => {
+    const g: { key: string; title: string; items: { i: number; path: string; id: string }[] }[] = []
+    visible.forEach((p, i) => {
       const key = p.stopId ?? ''
       let grp = g.find((x) => x.key === key)
       if (!grp) g.push((grp = { key, title: p.stopName ?? 'Sin parada', items: [] }))
-      grp.items.push({ i, url: p.thumb, id: p.id })
+      grp.items.push({ i, path: p.path, id: p.id })
     })
     return g
-  }, [gallery])
+  }, [visible])
 
   return (
     <div>
@@ -100,12 +106,17 @@ export function PhotosTab({
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
                 {g.items.map((p) => (
                   <button key={p.id} onClick={() => onOpen(p.i)} aria-label={`Ver foto ${p.i + 1} (${g.title})`} className="group relative aspect-square overflow-hidden rounded-sm bg-surface-container">
-                    <img src={p.url} alt="" loading="lazy" className="h-full w-full object-cover transition duration-300 group-hover:scale-105" />
+                    <PhotoImg path={p.path} alt="" loading="lazy" className="h-full w-full object-cover transition duration-300 group-hover:scale-105" />
                   </button>
                 ))}
               </div>
             </section>
           ))}
+          {gallery.length > limit && (
+            <button type="button" className="btn btn-ghost mx-auto flex" onClick={() => setLimit(limit + PAGE)}>
+              <Icon name="expand_more" size={18} /> Ver más fotos ({gallery.length - limit})
+            </button>
+          )}
         </div>
       )}
     </div>

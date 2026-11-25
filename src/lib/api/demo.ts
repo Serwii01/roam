@@ -262,7 +262,8 @@ export const demoApi: Api = {
       from_airport: null,
       to_airport: null,
       ...stop,
-      id: uid(),
+      // El id viene del navegador (outbox.ts): lo que se edite después apunta al mismo registro.
+      id: (stop as { id?: string }).id ?? uid(),
       trip_id: trip.id,
       user_id: DEMO_USER_ID,
       position: (trip.stops.at(-1)?.position ?? -1) + 1,
@@ -508,9 +509,9 @@ export const demoApi: Api = {
     return URL.createObjectURL(await (await fetch(data)).blob())
   },
 
-  async uploadPhoto(tripId, file, stopId) {
+  async uploadPhoto(tripId, file, stopId, id = uid()) {
     const photo: Photo = {
-      id: uid(),
+      id,
       user_id: DEMO_USER_ID,
       trip_id: tripId,
       stop_id: stopId ?? null,

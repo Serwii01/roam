@@ -6,7 +6,8 @@ import '@fontsource-variable/plus-jakarta-sans'
 import './index.css'
 import App from './App.tsx'
 import { AuthProvider } from './lib/auth'
-import { MISCONFIGURED } from './lib/api'
+import { DEMO_MODE, MISCONFIGURED } from './lib/api'
+import { startErrorLog } from './lib/errorLog'
 import { persistOptions, queryClient } from './lib/queryClient'
 // Escucha `beforeinstallprompt` desde el principio: Android lo lanza antes de que la app se pinte.
 import './lib/pwa'
@@ -14,6 +15,8 @@ import './lib/pwa'
 import './lib/theme'
 
 const root = createRoot(document.getElementById('root')!)
+
+if (!MISCONFIGURED && !DEMO_MODE && import.meta.env.PROD) startErrorLog()
 
 if (MISCONFIGURED) {
   // Despliegue sin VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY: mejor un aviso claro que una app que no guarda nada.

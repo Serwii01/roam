@@ -3,6 +3,7 @@
 // (dentro, a los españoles les basta el DNI).
 import type { Passport, TripWithStops } from './db'
 import { EU_EEA } from './packing'
+import { localDate } from './today'
 
 export interface PassportWarning {
   trip: TripWithStops
@@ -17,7 +18,7 @@ const addMonths = (d: string, n: number) => {
 }
 
 export function passportWarnings(trips: TripWithStops[], passports: Passport[], home = 'ES'): PassportWarning[] {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localDate()
   const out: PassportWarning[] = []
   for (const t of trips) {
     if (t.status !== 'planned') continue

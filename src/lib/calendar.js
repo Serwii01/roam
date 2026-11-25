@@ -45,7 +45,7 @@ function tripDays(t) {
   const start = t.start_date ?? dates[0]
   const end = t.end_date ?? dates.at(-1) ?? start
   if (!start) return []
-  const n = Math.min(60, Math.max(1, Math.round((Date.parse(end) - Date.parse(start)) / DAY) + 1))
+  const n = Math.min(731, Math.max(1, Math.round((Date.parse(end) - Date.parse(start)) / DAY) + 1))
   return Array.from({ length: n }, (_, i) => addDays(start, i))
 }
 /** Parada en la que se está ese día (la última a la que se llegó ese día o antes). */

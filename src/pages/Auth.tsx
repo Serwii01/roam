@@ -4,6 +4,7 @@ import { Logo } from '../components/AppShell'
 import { Icon } from '../components/Icon'
 import { ErrorNote } from '../components/ui'
 import { OAUTH_PROVIDERS, useAuth } from '../lib/auth'
+import { saveReturn } from '../lib/returnTo'
 import { oauthError } from '../lib/supabase'
 
 export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
@@ -60,7 +61,10 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
           {!demo && !notice && OAUTH_PROVIDERS.length > 0 && (
             <div className="mt-6 space-y-2">
               {OAUTH_PROVIDERS.map((p) => (
-                <OAuthButton key={p.id} provider={p.id} label={p.label} disabled={busy} onClick={() => signInWithProvider(p.id).catch(setError)} />
+                <OAuthButton key={p.id} provider={p.id} label={p.label} disabled={busy} onClick={() => {
+                    saveReturn(from)
+                    signInWithProvider(p.id).catch(setError)
+                  }} />
               ))}
               {!isLogin && (
                 <p className="text-xs text-ink-soft">

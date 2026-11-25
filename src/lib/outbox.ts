@@ -4,7 +4,7 @@
 // Los registros nuevos llevan su id desde el navegador: así un cambio posterior (editar la parada recién creada)
 // apunta al mismo registro, y reenviar una alta que ya llegó no la duplica.
 import { useSyncExternalStore } from 'react'
-import { createStore, get, set } from 'idb-keyval'
+import { createStore, get, update } from 'idb-keyval'
 import type { Expense, LegDetail, Lodging, PackingItem, Photo, Sight, Stop, Trip, TripBudget, TripWithStops, Wish } from './db'
 import type { Api, Visited } from './api/types'
 import { uid } from './id'
@@ -24,28 +24,71 @@ interface Op {
   localPhoto?: string
 }
 
+/** Lo que se enseña de un cambio en la pantalla de pendientes. */
+export interface PendingChange {
+  id: string
+  label: string
+  at: number
+}
+/** Un cambio que el servidor rechazó: se guarda para poder reintentarlo o descartarlo. */
+interface Rejected extends Op {
+  error: string
+}
+
 export interface OutboxState {
   online: boolean
   pending: number
   syncing: boolean
-  /** Cambios que el servidor rechazó al enviarlos (se avisa una vez y se descartan). */
+  list: PendingChange[]
+  /** Cambios que el servidor rechazó al enviarlos (se avisa una vez; siguen en «Cambios pendientes»). */
   failed: string[]
+  rejected: (PendingChange & { error: string })[]
 }
 
 const store = typeof indexedDB === 'undefined' ? undefined : createStore('roam-outbox', 'ops')
 let ops: Op[] = []
 let userId: string | null = null
 let raw: Api
-let state: OutboxState = { online: typeof navigator === 'undefined' || navigator.onLine, pending: 0, syncing: false, failed: [] }
+let state: OutboxState = { online: typeof navigator === 'undefined' || navigator.onLine, pending: 0, list: [], syncing: false, failed: [], rejected: [] }
 const listeners = new Set<() => void>()
 const emit = (patch: Partial<OutboxState>) => {
   state = { ...state, ...patch }
   listeners.forEach((l) => l())
 }
 const mine = () => ops.filter((o) => o.userId === userId)
-const save = async () => {
-  emit({ pending: mine().length })
-  if (store) await set('ops', ops, store)
+let rejected: Rejected[] = []
+const brief = ({ id, label, at }: Op): PendingChange => ({ id, label, at })
+/** Pone en pantalla lo que hay en cola y lo rechazado de quien tiene la sesión. */
+const show = () => {
+  const list = mine().map(brief)
+  emit({ pending: list.length, list, rejected: rejected.filter((o) => o.userId === userId).map((o) => ({ ...brief(o), error: o.error })) })
+}
+const changeRejected = async (fn: (list: Rejected[]) => Rejected[]) => {
+  rejected = fn(rejected)
+  show()
+  if (store) await update<Rejected[]>('rejected', (saved) => fn(saved ?? []), store).catch(() => {})
+}
+/** Cambios que no se han podido guardar en el móvil (sin espacio): solo viven en esta pestaña. */
+const unsaved = new Set<string>()
+/** Cambia la cola aquí y en IndexedDB, sin pisar lo que haya apuntado otra pestaña. */
+const change = async (fn: (list: Op[]) => Op[]) => {
+  const before = new Set(ops.map((o) => o.id))
+  ops = fn(ops)
+  show()
+  if (!store) return
+  try {
+    await update<Op[]>('ops', (saved) => fn(saved ?? []), store)
+  } catch (e) {
+    for (const o of ops) if (!before.has(o.id)) unsaved.add(o.id)
+    throw e
+  }
+}
+/** Lee lo que haya en IndexedDB: otra pestaña puede haber enviado o apuntado cambios. */
+const reload = async () => {
+  if (!store) return
+  const saved = await get<Op[]>('ops', store).catch(() => null)
+  if (saved) ops = [...saved, ...ops.filter((o) => unsaved.has(o.id) && !saved.some((s) => s.id === o.id))]
+  show()
 }
 
 /** Fotos aún sin subir: se enseñan desde el propio móvil. */
@@ -55,6 +98,7 @@ const loaded = (async () => {
   if (!store) return
   try {
     ops = (await get<Op[]>('ops', store)) ?? []
+    rejected = (await get<Rejected[]>('rejected', store)) ?? []
   } catch {
     ops = []
   }
@@ -65,11 +109,23 @@ const loaded = (async () => {
 export function isNetworkError(e: unknown) {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return true
   const msg = e instanceof Error ? `${e.name} ${e.message}` : String(e)
-  return /sin conexión|failed to fetch|load failed|networkerror|network request failed|fetch failed|AuthRetryableFetchError/i.test(msg)
+  return /sin conexión|failed to fetch|load failed|networkerror|network request failed|fetch failed|AuthRetryableFetchError|TimeoutError|signal timed out|servidor no responde/i.test(msg)
 }
 
 /** Sesión caducada: el cambio no tiene nada de malo, así que espera en la cola a que se renueve o se vuelva a entrar. */
 const isSessionError = (e: unknown) => /JWT expired|sesión ha caducado.|^Sin sesión/i.test(e instanceof Error ? e.message : String(e))
+/** Permiso denegado: con la sesión perdida espera; con ella vigente (te han quitado del viaje) es un rechazo de verdad. */
+const isDenied = (e: unknown) => /^No tienes permiso/i.test(e instanceof Error ? e.message : String(e))
+let hasSession: () => Promise<boolean> = async () => false
+/** La pone auth.tsx. Sin ella se da por hecho que la sesión se ha perdido, para no descartar nada. */
+export const setSessionCheck = (fn: typeof hasSession) => {
+  hasSession = fn
+}
+const mustWait = async (e: unknown) => {
+  if (isNetworkError(e)) return true
+  if (isDenied(e)) return !(await hasSession().catch(() => false))
+  return isSessionError(e)
+}
 
 // ── Caché de React Query ──
 
@@ -128,8 +184,8 @@ async function write<R>(method: Method, args: unknown[], label: string, optimist
     }
     if (!userId) throw new Error(OFFLINE_MESSAGE)
     const result = optimistic()
-    ops.push({ id: uid(), userId, method, args, label, at: Date.now(), ...extra })
-    await save()
+    const op: Op = { id: uid(), userId, method, args, label, at: Date.now(), ...extra }
+    await change((list) => [...list, op])
     void sync()
     return result
   })
@@ -333,7 +389,8 @@ export function withOffline(api: Api): Api {
 
     setBudget(tripId, budget) {
       return write('setBudget', [tripId, budget], 'Guardar el presupuesto', () => {
-        const full: TripBudget = { trip_id: tripId, ...budget, updated_at: now() }
+        // Se conserva lo demás (si las cuentas están cerradas).
+        const full: TripBudget = { ...qc.getQueryData<TripBudget | null>(['budget', tripId]), trip_id: tripId, ...budget, updated_at: now() }
         qc.setQueryData(['budget', tripId], full)
         return full
       })
@@ -400,7 +457,7 @@ export function withOffline(api: Api): Api {
       const path = `local:${id}`
       return write(
         'uploadPhoto',
-        [tripId, file, stopId ?? null],
+        [tripId, file, stopId ?? null, id],
         `Subir la foto ${file.name}`,
         () => {
           localUrls.set(path, URL.createObjectURL(file))
@@ -415,8 +472,7 @@ export function withOffline(api: Api): Api {
       // Una foto que aún no se ha subido se quita de la cola y ya está.
       if (photo.path.startsWith('local:')) {
         await loaded
-        ops = ops.filter((o) => o.localPhoto !== photo.path)
-        await save()
+        await change((list) => list.filter((o) => o.localPhoto !== photo.path))
         const url = localUrls.get(photo.path)
         if (url) URL.revokeObjectURL(url)
         localUrls.delete(photo.path)
@@ -458,62 +514,104 @@ export function withOffline(api: Api): Api {
 
 // ── Envío de la cola ──
 
+/** Suelta la copia local de una foto que ya no está en cola. */
+function freeLocal(op: Op | undefined) {
+  if (!op?.localPhoto) return
+  const url = localUrls.get(op.localPhoto)
+  if (url) URL.revokeObjectURL(url)
+  localUrls.delete(op.localPhoto)
+}
+
 let syncing: Promise<void> | null = null
 
 /** Envía en orden los cambios pendientes del usuario. Si se corta la red, para y lo intenta más tarde. */
 export function sync(): Promise<void> {
   syncing ??= (async () => {
     await loaded
-    if (!userId || !navigator.onLine || !mine().length) return
-    emit({ syncing: true })
-    let sent = 0
-    const failed: string[] = []
-    let cut = false
-    try {
-      // En bucle: lo que se apunta mientras se envía la cola sale en esta misma pasada.
-      while (!cut && mine().length) {
-        for (const op of mine()) {
-          try {
-            await (raw[op.method] as (...a: unknown[]) => Promise<unknown>)(...op.args)
-          } catch (e) {
-            if (isNetworkError(e) || isSessionError(e)) {
-              cut = true
-              break
-            }
-            // Ya estaba guardado (se perdió la respuesta la otra vez): no es un fallo.
-            if (!/duplicate key/i.test(String(e))) failed.push(`${op.label}: ${e instanceof Error ? e.message : String(e)}`)
-          }
-          ops = ops.filter((o) => o.id !== op.id)
-          if (op.localPhoto) {
-            const url = localUrls.get(op.localPhoto)
-            if (url) URL.revokeObjectURL(url)
-            localUrls.delete(op.localPhoto)
-          }
-          sent++
-          await save()
-        }
-      }
-    } finally {
-      emit({ syncing: false, failed: failed.length ? [...state.failed, ...failed] : state.failed })
-    }
-    // Se recarga lo del servidor (ids reales de las fotos, posiciones, lugares visitados calculados…).
-    if (sent) await qc.invalidateQueries()
+    if (!userId || !navigator.onLine) return
+    // Una pestaña cada vez: dos a la vez enviarían lo mismo.
+    if (navigator.locks) await navigator.locks.request('roam-outbox', { ifAvailable: true }, (lock) => (lock ? send() : undefined))
+    else await send()
   })().finally(() => {
     syncing = null
   })
   return syncing
 }
 
+async function send(): Promise<void> {
+  await reload()
+  if (!mine().length) return
+  emit({ syncing: true })
+  let sent = 0
+  const failed: string[] = []
+  let cut = false
+  try {
+    // En bucle: lo que se apunta mientras se envía la cola sale en esta misma pasada.
+    while (!cut && mine().length) {
+      for (const op of mine()) {
+        try {
+          await (raw[op.method] as (...a: unknown[]) => Promise<unknown>)(...op.args)
+        } catch (e) {
+          if (await mustWait(e)) {
+            cut = true
+            break
+          }
+          // Ya estaba guardado (se perdió la respuesta la otra vez): no es un fallo.
+          if (!/duplicate key/i.test(String(e))) {
+            const error = e instanceof Error ? e.message : String(e)
+            failed.push(`${op.label}: ${error}`)
+            await changeRejected((list) => [...list.filter((o) => o.id !== op.id), { ...op, error }])
+          }
+        }
+        freeLocal(op)
+        sent++
+        await change((list) => list.filter((o) => o.id !== op.id))
+      }
+    }
+  } finally {
+    emit({ syncing: false, failed: failed.length ? [...state.failed, ...failed] : state.failed })
+  }
+  // Se recarga lo del servidor (ids reales de las fotos, posiciones, lugares visitados calculados…).
+  if (sent) await qc.invalidateQueries()
+}
+
 /** Lo llama AuthProvider: la cola es de cada usuario y solo se envía con su sesión. */
 export function setOutboxUser(id: string | null) {
   userId = id
   void loaded.then(() => {
-    emit({ pending: mine().length })
+    show()
     void sync()
   })
 }
 
 export const dismissFailed = () => emit({ failed: [] })
+
+/** Quita un cambio de la cola sin enviarlo. La pantalla vuelve a lo que haya en el servidor en cuanto hay red. */
+export async function discardPending(id: string) {
+  await loaded
+  // Con otro envío en marcha, ese cambio puede estar saliendo ya: se espera.
+  await syncing?.catch(() => {})
+  const op = ops.find((o) => o.id === id)
+  await change((list) => list.filter((o) => o.id !== id))
+  freeLocal(op)
+  await qc.invalidateQueries()
+}
+
+/** Vuelve a poner en cola un cambio rechazado. */
+export async function retryRejected(id: string) {
+  await loaded
+  const found = rejected.find((o) => o.id === id)
+  if (!found) return
+  const { error: _, ...op } = found
+  await change((list) => [...list, op])
+  await changeRejected((list) => list.filter((o) => o.id !== id))
+  await sync()
+}
+
+export async function discardRejected(id: string) {
+  await loaded
+  await changeRejected((list) => list.filter((o) => o.id !== id))
+}
 
 /** Estado actual de la cola, fuera de React (tests). */
 export const outboxState = () => state

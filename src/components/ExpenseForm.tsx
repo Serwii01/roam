@@ -7,10 +7,11 @@ import { DateField, formatDay } from './DatePicker'
 import { Icon } from './Icon'
 import { ReceiptButton } from './ReceiptButton'
 import { ErrorNote } from './ui'
-import { fmtNum, parseAmount, parseNum, today } from '../lib/amount'
+import { fmtNum, parseAmount, parseNum, parseRate, today } from '../lib/amount'
 import { api } from '../lib/api'
 import type { NewExpense } from '../lib/api/types'
 import type { Expense, ExpenseCategory, SplitMode, TripWithStops } from '../lib/db'
+import { expensesPerDay, MAX_DAYS } from '../lib/expenseDays'
 import { findDuplicate, guessCategory } from '../lib/expenseGuess'
 import { uid } from '../lib/id'
 import { IMAGE_ACCEPT, looksLikeImage } from '../lib/images'
@@ -85,6 +86,10 @@ export function ExpenseForm({
   const [rate, setRate] = useState<number | null>(editing && editing.currency === currency ? editing.rate : null)
   const [rateError, setRateError] = useState(false)
   const [manualRate, setManualRate] = useState('')
+  // Varios días: uno por día. Los ids se guardan para que reintentar tras un fallo no duplique los que ya entraron.
+  const [dayCount, setDayCount] = useState('1')
+  const [dayTotal, setDayTotal] = useState(true)
+  const ids = useRef<string[]>([])
 
   // Tipo de cambio del día del gasto.
   useEffect(() => {
@@ -92,19 +97,25 @@ export function ExpenseForm({
       setRate(1)
       return
     }
+    // Al editar, el cambio con el que se apuntó (puede ser uno puesto a mano) mientras no cambien moneda ni fecha.
+    if (editing && editing.currency === currency && editing.spent_on === date) {
+      setRate(editing.rate)
+      return
+    }
     let alive = true
     setRate(null)
     setRateError(false)
+    setManualRate('')
     exchangeRate(currency, tripCurrency, date)
       .then((r) => alive && setRate(r))
       .catch(() => alive && setRateError(true))
     return () => {
       alive = false
     }
-  }, [currency, tripCurrency, date])
+  }, [currency, tripCurrency, date, editing])
 
   const value = parseAmount(amount)
-  const effectiveRate = rate ?? (manualRate ? parseAmount(manualRate) : null)
+  const effectiveRate = rate ?? (manualRate ? parseRate(manualRate) : null)
 
   const duplicate = value && !editing ? findDuplicate(list, { amount: value, currency, spent_on: date }) : undefined
   const notedBy = (id: string | null) => {
@@ -171,6 +182,10 @@ export function ExpenseForm({
     else if (mode === 'amount' && value && list.length) setValues(Object.fromEntries(list.map((p, i) => [p.key, fmtNum(even(value, list.length)[i])])))
     else if (mode === 'shares' && !values[k]) setValues({ ...values, [k]: '1' })
   }
+  const days = editing || !date || mode === 'amount' ? 1 : Math.min(MAX_DAYS, Math.max(1, Math.floor(Number(dayCount)) || 1))
+  // Menos de un céntimo por día no se puede apuntar.
+  const daysError = days > 1 && dayTotal && value && Math.round(value * 100) < days ? 'El importe no llega a un céntimo por día' : null
+  const receiptPath = useRef<string | null>(null)
   const save = useMutation({
     mutationFn: async () => {
       // La moneda del viaje se fija con el primer gasto: los cambios guardados se refieren a ella.
@@ -190,10 +205,24 @@ export function ExpenseForm({
       }
       // Solo se toca la columna si cambia el ticket. El archivo va antes: el gasto no debe apuntar a algo que no existe.
       if (receipt) {
-        body.receipt_path = `${trip.id}/${uid()}.jpg`
+        receiptPath.current ??= `${trip.id}/${uid()}.jpg`
+        body.receipt_path = receiptPath.current
         await api.uploadReceipt(trip.id, receipt, body.receipt_path)
       } else if (dropReceipt) body.receipt_path = null
-      const result = await (editing ? api.updateExpense(editing.id, body) : api.addExpense(trip.id, body))
+      if (!editing) {
+        const list = expensesPerDay(body, days, dayTotal)
+        for (const [i, e] of list.entries()) {
+          ids.current[i] ??= uid()
+          const one = { ...e, id: ids.current[i] } as NewExpense
+          if (one.receipt_path === undefined) delete one.receipt_path
+          await api.addExpense(trip.id, one).catch((err) => {
+            // Ya entró en el intento anterior.
+            if (!/duplicate key/i.test(String(err))) throw err
+          })
+        }
+        return
+      }
+      const result = await api.updateExpense(editing.id, body)
       if (oldReceipt && (receipt || dropReceipt)) await api.deleteReceipt(oldReceipt)
       return result
     },
@@ -213,7 +242,7 @@ export function ExpenseForm({
       onSubmit={(e) => {
         e.preventDefault()
         if (splitError) setMore(true)
-        if (value && effectiveRate && !splitError) save.mutate()
+        if (value && effectiveRate && !splitError && !daysError) save.mutate()
       }}
     >
       <div className="font-display font-semibold">{editing ? 'Editar gasto' : 'Nuevo gasto'}</div>
@@ -380,6 +409,23 @@ export function ExpenseForm({
         )}
       </div>
 
+      {!editing && date && mode !== 'amount' && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+          <label className="flex items-center gap-2">
+            <span className="text-ink-soft">Durante</span>
+            <input aria-label="Número de días" type="number" min={1} max={MAX_DAYS} className="w-16 rounded-xs bg-card px-2 py-1 text-right ring-1 ring-outline-soft" value={dayCount} onChange={(e) => setDayCount(e.target.value)} />
+            <span className="text-ink-soft">{days === 1 ? 'día' : 'días seguidos'}</span>
+          </label>
+          {days > 1 && (
+            <select aria-label="Qué es el importe" className="h-8 rounded-full bg-card px-3 text-xs font-semibold ring-1 ring-outline-soft" value={dayTotal ? 'total' : 'day'} onChange={(e) => setDayTotal(e.target.value === 'total')}>
+              <option value="total">El importe es el total</option>
+              <option value="day">El importe es por día</option>
+            </select>
+          )}
+          {daysError && <span className="text-xs font-semibold text-red-700">{daysError}</span>}
+        </div>
+      )}
+
       {people.length > 1 && (
         <div className="mt-4 rounded-sm bg-card p-3 ring-1 ring-outline-soft">
           <label className="flex items-center gap-2 text-sm">
@@ -494,7 +540,7 @@ export function ExpenseForm({
           <button type="button" className="btn btn-ghost" onClick={onCancel}>
             Cancelar
           </button>
-          <button type="submit" className="btn btn-accent min-h-11" disabled={!value || !effectiveRate || !!splitError || save.isPending}>
+          <button type="submit" className="btn btn-accent min-h-11" disabled={!value || !effectiveRate || !!splitError || !!daysError || save.isPending}>
             {save.isPending ? 'Guardando…' : editing ? 'Guardar' : 'Añadir'}
           </button>
         </span>

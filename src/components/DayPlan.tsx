@@ -12,6 +12,7 @@ import { api } from '../lib/api'
 import { dayLogistics, type DayLogistic } from '../lib/arrival'
 import { isNote, type Sight, type Stop, type TripWithStops } from '../lib/db'
 import { useAirportMap, useDayHops, useSightPhotos } from '../lib/hooks'
+import { localDate } from '../lib/today'
 import { dayInfo, orderDay, reorderDay, setDayTime, sightDay, tripDays, weekday, type DayInfo, type DayPatch } from '../lib/days'
 import { googleMapsDayLinks } from '../lib/googleMaps'
 import { dayTotals, distance, minutes, type Hop } from '../lib/hops'
@@ -60,6 +61,9 @@ function dayMapTrip(trip: TripWithStops, info: DayInfo | undefined, sights: Sigh
  * tiempo y los sitios a ver (o vistos), con hora opcional, orden y casilla. Los sitios se buscan en
  * Wikipedia cerca de la ciudad, se añaden de las ideas o se escriben.
  */
+/** Días que se pintan a la vez. */
+const CHUNK = 30
+
 export function DayPlan({ trip, ops, editable = true, onSetDates }: { trip: TripWithStops; ops: DayPlanOps; editable?: boolean; onSetDates?: (start: string | null, end: string | null) => void }) {
   const planned = trip.status === 'planned'
   const days = useMemo(() => tripDays(trip), [trip])
@@ -92,6 +96,7 @@ export function DayPlan({ trip, ops, editable = true, onSetDates }: { trip: Trip
   const logistics = useMemo(() => dayLogistics(trip, lodgings.data ?? [], legs.data ?? [], airports), [trip, lodgings.data, legs.data, airports])
   const photos = useSightPhotos(trip)
   const [active, setActive] = useState<string | null>(null)
+  const [chunk, setChunk] = useState<number | null>(null)
   const current = active && days.includes(active) ? active : (days.find((_, i) => !infos[i].travel) ?? days[0])
   const refs = useRef(new Map<string, HTMLElement>())
 
@@ -106,13 +111,41 @@ export function DayPlan({ trip, ops, editable = true, onSetDates }: { trip: Trip
     )
 
   const ci = days.indexOf(current)
+  // Los viajes largos se enseñan por tramos: pintar cientos de días a la vez bloquearía el móvil. Se abre por el de hoy.
+  const chunks = Math.ceil(days.length / CHUNK)
+  const todayAt = days.indexOf(localDate())
+  const shownChunk = Math.min(chunks - 1, chunk ?? Math.floor(Math.max(0, todayAt) / CHUNK))
+  const from = shownChunk * CHUNK
+  const shown = days.slice(from, from + CHUNK)
   const currentSights = byDay.get(current) ?? []
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_420px]">
       <div className="min-w-0">
+        {chunks > 1 && (
+          <label className="mb-3 flex items-center gap-2 text-sm">
+            <span className="text-ink-soft">Días</span>
+            <select
+              aria-label="Tramo de días"
+              className="h-10 rounded-full bg-surface-low px-3 font-semibold ring-1 ring-outline-soft"
+              value={shownChunk}
+              onChange={(e) => {
+                const next = Number(e.target.value)
+                setChunk(next)
+                setActive(days[next * CHUNK])
+              }}
+            >
+              {Array.from({ length: chunks }, (_, k) => (
+                <option key={k} value={k}>
+                  {k * CHUNK + 1}–{Math.min(days.length, (k + 1) * CHUNK)} · {formatDay(days[k * CHUNK], false)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {/* Saltar a un día */}
         <nav aria-label="Días" className="sticky top-[calc(4rem+env(safe-area-inset-top))] z-20 -mx-1 mb-4 flex gap-1 overflow-x-auto overflow-y-hidden overscroll-x-contain bg-card/95 px-1 py-2 backdrop-blur [scrollbar-width:none]">
-          {days.map((d, i) => {
+          {shown.map((d, k) => {
+            const i = from + k
             const n = byDay.get(d)?.length ?? 0
             return (
               <button
@@ -133,7 +166,7 @@ export function DayPlan({ trip, ops, editable = true, onSetDates }: { trip: Trip
         </nav>
 
         <ol className="space-y-4">
-          {days.map((d, i) => (
+          {shown.map((d, k) => (
             <li
               key={d}
               ref={(el) => {
@@ -144,8 +177,8 @@ export function DayPlan({ trip, ops, editable = true, onSetDates }: { trip: Trip
               onFocusCapture={() => setActive(d)}
             >
               <DayCard
-                n={i + 1}
-                info={infos[i]}
+                n={from + k + 1}
+                info={infos[from + k]}
                 sights={byDay.get(d) ?? []}
                 logistics={logistics.get(d) ?? []}
                 taken={taken}

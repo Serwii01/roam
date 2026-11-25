@@ -146,7 +146,8 @@ export interface Api {
   receiptUrl(path: string): Promise<string>
 
   // Fotos
-  uploadPhoto(tripId: string, file: File, stopId?: string | null): Promise<Photo>
+  /** `id`: el de la foto, elegido en el navegador; reenviarla con el mismo no la duplica. */
+  uploadPhoto(tripId: string, file: File, stopId?: string | null, id?: string): Promise<Photo>
   deletePhoto(photo: Photo): Promise<void>
   photoUrl(path: string): string
   /** Versión pequeña (miniaturas y portadas de tarjeta); si no la hay, la foto entera. */

@@ -40,7 +40,10 @@ export function PhotoViewer({ photos, index, onIndex, onClose }: { photos: Viewe
   // Miniatura activa siempre a la vista; las fotos vecinas se cargan antes de pasar.
   useEffect(() => {
     strip.current?.querySelector<HTMLElement>(`[data-i="${index}"]`)?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' })
-    for (const d of [1, -1]) new Image().src = photos[(index + d + n) % n].url
+    for (const d of [1, -1]) {
+      const { url } = photos[(index + d + n) % n]
+      if (url) new Image().src = url
+    }
   }, [index, n, photos])
 
   if (!photo) return null

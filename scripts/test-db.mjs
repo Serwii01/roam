@@ -440,10 +440,10 @@ await as(B, async () => {
 await db.exec('set role anon')
 await assert.rejects(db.query(`select * from public.due_notifications('2025-03-29')`), /permission denied/, 'sin sesión tampoco')
 await db.exec('reset role')
-const due = async (day) => {
+const due = async (day, fn = 'due_notifications') => {
   await db.exec('grant usage on schema public to service_role; set role service_role')
   try {
-    return (await db.query(`select * from public.due_notifications($1)`, [day])).rows
+    return (await db.query(`select * from public.${fn}($1)`, [day])).rows
   } finally {
     await db.exec('reset role')
   }
@@ -474,6 +474,16 @@ assert.ok(pass && /10\/03\/2031/.test(pass.body), `pasaporte que caduca en menos
 assert.ok(!(await due('2030-12-03')).some((r) => r.kind === 'passport'), 'solo a 60, 30 y 7 días')
 await as(A, () => db.query(`update notification_prefs set travel = false`))
 assert.ok(!(await due('2025-03-29')).some((r) => r.kind === 'travel'), 'sin avisos de viaje si los desactiva')
+// La bandeja los guarda todos: con el tipo desactivado y sin ningún móvil suscrito.
+const daily = (day) => due(day, 'daily_notifications')
+assert.ok((await daily('2025-03-29')).some((r) => r.user_id === A && r.kind === 'travel'), 'el aviso desactivado va a la bandeja')
+await as(A, () => db.query('delete from push_subscriptions'))
+assert.equal((await due('2030-12-02')).length, 0, 'sin móvil suscrito, nada que enviar')
+assert.ok((await daily('2030-12-02')).some((r) => r.user_id === A && r.kind === 'passport'), 'sin móvil suscrito, también a la bandeja')
+await as(B, () => assert.rejects(db.query(`select * from public.daily_notifications('2025-03-29')`), /permission denied/, 'un usuario no lee los avisos de todos'))
+await db.exec('set role anon')
+await assert.rejects(db.query(`select * from public.daily_notifications('2025-03-29')`), /permission denied/, 'sin sesión tampoco')
+await db.exec('reset role')
 
 // ── Pagos, historial, cierre de cuentas y avisos al momento ──
 // Viaje de Ana con Berto; Carla no participa.
@@ -539,6 +549,15 @@ const claim = async (actor = null) => {
     await db.exec('reset role')
   }
 }
+// Por lotes: nada se pierde aunque haya más de 500, y lo desactivado no ocupa sitio.
+await db.query('begin')
+await db.query('update notifications set sent_at = now()')
+await db.query(`insert into notifications (user_id, actor_id, kind, title) select $1, $2, 'social', 'x' from generate_series(1, 501)`, [B, C])
+await db.query(`insert into notification_prefs (user_id, lodging) values ($1, false)`, [C])
+await db.query(`insert into notifications (user_id, actor_id, kind, title) select $1, $1, 'lodging', 'x' from generate_series(1, 600)`, [C])
+assert.deepEqual([(await claim(C)).length, (await claim(C)).length, (await claim(C)).length], [500, 1, 0], 'se reclaman por lotes')
+assert.equal(await count('select count(*) n from notifications where sent_at is null'), 0, 'lo desactivado se da por enviado')
+await db.query('rollback')
 const mineOnly = await claim(A)
 assert.ok(mineOnly.length && mineOnly.every((n) => n.user_id === B), 'con actor, solo lo que provocó')
 assert.equal((await claim(A)).length, 0, 'no se envían dos veces')
@@ -585,5 +604,15 @@ await db.exec('reset role')
 await db.exec(`set role anon`)
 assert.ok((await count(`select count(*) n from airports`)) > 5000)
 await db.exec(`reset role`)
+
+// Registro de errores: con sesión se apunta (sin poder leerlo), los repetidos se cuentan juntos y sin sesión no se puede.
+await as(A, async () => {
+  for (let i = 0; i < 2; i++) await db.query("select public.log_error('TypeError: x', '/app', 'abc')")
+  assert.equal(await count('select count(*) n from error_log'), 0, 'nadie lo lee desde la app')
+})
+assert.equal((await one('select times from error_log')).times, 2)
+await db.exec('set role anon')
+await assert.rejects(db.query("select public.log_error('x', '/', 'a')"), /permission denied/)
+await db.exec('reset role')
 
 console.log('✓ Migración, seed y RLS correctos')

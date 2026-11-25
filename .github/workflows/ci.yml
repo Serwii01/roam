@@ -28,3 +28,17 @@ jobs:
         run: npm test
       - name: Base de datos (migraciones, seed y RLS)
         run: npm run test:db
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Extremo a extremo (modo demo)
+        run: npm run test:e2e

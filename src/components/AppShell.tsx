@@ -12,6 +12,7 @@ import { Avatar } from './Avatar'
 import { ErrorBoundary } from './ErrorBoundary'
 import { Icon } from './Icon'
 import { OfflineStatus, SyncErrors } from './OfflineStatus'
+import { takeReturn } from '../lib/returnTo'
 import { InstallBanner } from './Pwa'
 import { PushPrompt } from './PushPrompt'
 import { Spinner } from './ui'
@@ -60,7 +61,10 @@ export function AppShell() {
   // Vuelve a la invitación que se abrió antes de entrar (registro con confirmación por email, OAuth…).
   useEffect(() => {
     const token = takePendingInvite()
+    const back = takeReturn()
     if (token) navigate(`/invitacion/${token}`, { replace: true })
+    // Tras entrar con Google: a la página que se quería abrir.
+    else if (back) navigate(back, { replace: true })
   }, [navigate])
   // El mapa del mundo (siluetas de países) se descarga cuando la página ya se ha pintado.
   useEffect(() => {

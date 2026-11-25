@@ -10,6 +10,7 @@ const EMAIL = env.VITE_LEGAL_EMAIL
 const NIF = env.VITE_LEGAL_NIF
 const ADDRESS = env.VITE_LEGAL_ADDRESS
 const UPDATED = '15 de octubre de 2026'
+const PRIVACY_UPDATED = '25 de noviembre de 2026'
 const complete = Boolean(OWNER && EMAIL)
 
 /** Dato del titular, o un marcador visible si falta configurarlo. */
@@ -17,7 +18,7 @@ function V({ value, label }: { value?: string; label: string }) {
   return value ? <>{value}</> : <mark className="rounded-xs bg-accent-soft px-1 font-semibold text-accent-ink">[{label}]</mark>
 }
 
-function LegalLayout({ title, children }: { title: string; children: ReactNode }) {
+function LegalLayout({ title, updated = UPDATED, children }: { title: string; updated?: string; children: ReactNode }) {
   return (
     <div className="min-h-screen bg-surface">
       <header className="mx-auto flex h-16 max-w-3xl items-center justify-between px-4">
@@ -32,9 +33,9 @@ function LegalLayout({ title, children }: { title: string; children: ReactNode }
             <b>Plantilla sin completar.</b> Define VITE_LEGAL_NAME y VITE_LEGAL_EMAIL (y si procede VITE_LEGAL_NIF y VITE_LEGAL_ADDRESS) antes de publicar.
           </div>
         )}
-        <div className="label-stamp text-accent-deep">Última actualización: {UPDATED}</div>
+        <div className="label-stamp text-accent-deep">Última actualización: {updated}</div>
         <h1 className="headline-lg mt-2">{title}</h1>
-        <article className="mt-8 space-y-6 leading-relaxed [&_a]:text-accent-deep [&_a]:underline [&_h2]:headline-sm [&_h2]:mt-8 [&_li]:ml-5 [&_li]:list-disc [&_ul]:space-y-1.5">
+        <article className="mt-8 space-y-6 leading-relaxed [&_a]:text-accent-deep [&_a]:underline [&_h2]:mt-8 [&_h2]:font-display [&_h2]:text-lg [&_h2]:leading-6 [&_h2]:font-semibold [&_h2]:tracking-[-0.01em] [&_li]:ml-5 [&_li]:list-disc [&_ul]:space-y-1.5">
           {children}
         </article>
         <LegalFooter />
@@ -56,7 +57,7 @@ export function LegalFooter() {
 
 export function PrivacyPage() {
   return (
-    <LegalLayout title="Política de privacidad">
+    <LegalLayout title="Política de privacidad" updated={PRIVACY_UPDATED}>
       <h2>1. Responsable</h2>
       <p>
         <V value={OWNER} label="NOMBRE O RAZÓN SOCIAL" />
@@ -103,7 +104,8 @@ export function PrivacyPage() {
         </li>
         <li>
           Avisos en el móvil, solo si los activas en un móvil o navegador: guardamos la dirección de entrega que da tu navegador para
-          enviarte avisos de tus viajes (vuelos y trenes del día siguiente, entrada al alojamiento, pasaporte, compañeros que se unen, viajes compartidos que pasan a realizados y recuerdos de viajes pasados). Los
+          enviarte avisos de tus viajes (vuelos y trenes del día siguiente, entrada al alojamiento, pasaporte, compañeros que se unen, viajes compartidos que pasan a realizados, recuerdos de viajes pasados,
+          gastos y pagos de tus viajes compartidos y recordatorios). Los
           entrega el servicio de avisos de tu navegador o sistema (Apple, Google o Mozilla), cifrados de forma que no puede leerlos.
           Puedes elegir cuáles recibir o desactivarlos en Ajustes, o quitar el permiso desde el móvil.
         </li>
@@ -131,11 +133,25 @@ export function PrivacyPage() {
           (art. 6.1.b).
         </li>
         <li>
+          Historial de gastos: cada vez que alguien apunta, cambia o borra un gasto o un pago, guardamos quién lo hizo, cuándo y cómo estaba
+          antes y después, para que los participantes puedan aclarar las cuentas y recuperar lo borrado. Solo lo ven ellos. Es parte del
+          servicio que pides (art. 6.1.b).
+        </li>
+        <li>
+          Bandeja de avisos: todos se guardan en tu cuenta para que los veas en la app, aunque no los actives en el móvil. Los de compañeros,
+          gastos y pagos pueden llevar el nombre de la otra persona y, los de gastos y pagos, el concepto, el importe y tu parte. Solo tú ves
+          tu bandeja. Es parte del servicio que pides (art. 6.1.b).
+        </li>
+        <li>
           Planificador (itinerario, equipaje y documentos como billetes o reservas): solo lo ven sus participantes. Los documentos se guardan
           en un almacenamiento privado y se abren con enlaces que caducan en minutos; se borran al borrar el viaje o tu cuenta (si el viaje
           es tuyo).
         </li>
         <li>Seguridad y prevención de abusos: interés legítimo (art. 6.1.f).</li>
+        <li>
+          Registro de errores: si la app falla, guardamos el mensaje del error (sin correos, enlaces, identificadores ni textos tuyos), la
+          pantalla y la versión, sin tu cuenta, para arreglarlo. Se borra a los 30 días, aproximadamente. Interés legítimo (art. 6.1.f).
+        </li>
       </ul>
 
       <h2>4. Quién más interviene</h2>
@@ -164,8 +180,17 @@ export function PrivacyPage() {
           <b>Nominatim (Fundación OpenStreetMap)</b>, al elegir un lugar, con sus coordenadas, para saber su región y provincia.
         </li>
         <li>
-          <b>Wikipedia (Fundación Wikimedia, EE. UU.)</b>, solo si pides ideas de sitios o buscas uno en una parada, con las coordenadas de la
-          parada y el texto que escribes. Como cualquier web, Wikipedia recibe tu dirección IP; la app no le envía tu nombre ni tu cuenta.
+          <b>Wikipedia y Wikimedia Commons (Fundación Wikimedia, EE. UU.)</b>, si pides ideas de sitios o buscas uno en una parada, con las
+          coordenadas de la parada y el texto que escribes; y al ver el día a día, para enseñar la foto de cada sitio, con el título de su
+          artículo o, si no lo tiene o no da foto, con el nombre del sitio y sus coordenadas (o las de la parada). La app no les envía tu nombre ni tu cuenta.
+        </li>
+        <li>
+          <b>FOSSGIS (routing.openstreetmap.de)</b>, al ver el plan de un día con varios sitios ubicados, con las coordenadas de esos sitios,
+          para calcular cuánto se tarda andando entre ellos.
+        </li>
+        <li>
+          <b>Google Maps</b>, solo si pulsas un enlace para abrir un sitio, un alojamiento o una ruta, con sus nombres, direcciones o coordenadas. Google los
+          trata según su propia política.
         </li>
         <li>
           <b>jsDelivr / Cloudflare (tipos de cambio de currency-api)</b>, al apuntar un gasto en otra moneda, con las dos monedas y la fecha.
@@ -188,7 +213,18 @@ export function PrivacyPage() {
       </ul>
 
       <h2>5. Cuánto tiempo</h2>
-      <p>Mientras tengas la cuenta. Si la borras, eliminamos tu perfil, tus viajes, tus fotos y el resto de tus datos de forma inmediata.</p>
+      <p>Mientras tengas la cuenta. Si la borras, eliminamos tu perfil, tus viajes, tus fotos y el resto de tus datos de forma inmediata, salvo lo que se indica aquí:</p>
+      <ul>
+        <li>
+          <b>Bandeja de avisos:</b> cada aviso se borra a los 60 días, aproximadamente. Si borras tu cuenta, se borra tu bandeja; los avisos que
+          otras personas ya hubieran recibido con tu nombre siguen en la suya hasta ese plazo.
+        </li>
+        <li>
+          <b>Historial de gastos:</b> se guarda mientras exista el viaje, aunque el gasto se borre. Si borras tu cuenta, el de los viajes que
+          creaste desaparece con ellos; en los viajes de otras personas se conserva para que cuadren sus cuentas, sin vínculo a tu cuenta como
+          autor de los cambios, aunque el contenido de los gastos puede incluir un identificador interno y lo que se escribió en ellos.
+        </li>
+      </ul>
 
       <h2>6. Tus derechos</h2>
       <p>

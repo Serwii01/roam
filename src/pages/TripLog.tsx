@@ -16,6 +16,7 @@ import { WorldMap } from '../components/LazyWorldMap'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { notifyDone } from '../lib/push'
+import { localDate } from '../lib/today'
 import { isNote } from '../lib/db'
 import { useAirportMap, useCountries, useInvalidateTravel, usePassports, useProfile, useTravelMutation, useTrip } from '../lib/hooks'
 import { passportWarnings } from '../lib/passportCheck'
@@ -23,6 +24,7 @@ import { tripCardData } from '../lib/shareData'
 import { formatKm, legKm, tripCountries, tripDays, tripKm, tripModes } from '../lib/stats'
 import { TRANSPORT } from '../lib/transport'
 import { DocumentsTab, PackingTab } from './Planner'
+import { DuplicateDialog } from '../components/trip/DuplicateDialog'
 import { centerTab, TitleEdit, MoreMenu } from '../components/trip/TripHeader'
 import { Destinations, BudgetGlance, PrepChecklist, TripDetails, ReadDetails, Soundtrack } from '../components/trip/TripSummary'
 import { DaysTab } from '../components/trip/DaysTab'
@@ -43,7 +45,7 @@ const TABS = [
 ] as const
 export type TripTab = (typeof TABS)[number]['id']
 
-const today = () => new Date().toISOString().slice(0, 10)
+const today = () => localDate()
 
 /**
  * /app/viajes/:id — la página de un viaje, por pestañas: resumen (con los datos editables ahí mismo),
@@ -58,6 +60,7 @@ export function TripLogPage() {
   const airports = useAirportMap(trip.data?.stops.flatMap((s) => [s.from_airport, s.to_airport]) ?? [])
   const [viewer, setViewer] = useState<number | null>(null)
   const [sharing, setSharing] = useState(false)
+  const [duplicating, setDuplicating] = useState(false)
   // ?revive=1: los recuerdos abren el viaje directamente en la repetición.
   const [replaying, setReplaying] = useState(params.get('revive') === '1')
   const me = useAuth().user?.id
@@ -108,7 +111,7 @@ export function TripLogPage() {
 
   const links = usePhotoLinks()
   // Todas las fotos en el orden de la ruta (las que no tienen parada, al final), para la galería y el visor.
-  const gallery = useMemo<(ViewerPhoto & { thumb: string; stopId: string | null; stopName?: string })[]>(() => {
+  const gallery = useMemo<(ViewerPhoto & { thumb: string; path: string; stopId: string | null; stopName?: string })[]>(() => {
     if (!t) return []
     const order = new Map(t.stops.map((s, i) => [s.id, i]))
     return [...t.photos]
@@ -116,7 +119,7 @@ export function TripLogPage() {
       .map((p) => {
         const stop = t.stops.find((s) => s.id === p.stop_id)
         const when = stop?.arrived_on ? formatDate(stop.arrived_on, 'long') : null
-        return { id: p.id, url: api.photoUrl(p.path), thumb: api.photoThumbUrl(p.path), stopId: p.stop_id, stopName: stop?.name, caption: [p.caption, stop?.name, when].filter(Boolean).join(' · ') || t.title }
+        return { id: p.id, url: api.photoUrl(p.path), thumb: api.photoThumbUrl(p.path), path: p.path, stopId: p.stop_id, stopName: stop?.name, caption: [p.caption, stop?.name, when].filter(Boolean).join(' · ') || t.title }
       })
   // Los enlaces firmados cambian fuera de React (photoLinks.ts): `links` hace que la galería los vuelva a leer.
   // oxlint-disable-next-line react-hooks/exhaustive-deps
@@ -124,6 +127,13 @@ export function TripLogPage() {
   const shareData = useMemo(() => t && tripCardData(t, airports, name), [t, airports, name])
   const sharePhotos = useMemo(() => [...new Set([...(t?.cover_url ? [t.cover_url] : []), ...gallery.map((g) => g.url)])], [t, gallery])
   const openPhoto = (pid: string) => setViewer(Math.max(0, gallery.findIndex((g) => g.id === pid)))
+  // getTrip solo firma las primeras fotos: el visor, la imagen para compartir y la repetición las usan todas.
+  const needsAll = viewer !== null || sharing || replaying
+  useEffect(() => {
+    if (!needsAll) return
+    const missing = gallery.filter((p) => !p.url && !p.path.startsWith('local:')).map((p) => p.path)
+    if (missing.length) void api.refreshPhotos(missing)
+  }, [needsAll, gallery])
   const closeReplay = () => {
     setReplaying(false)
     if (params.has('revive')) setParams({}, { replace: true })
@@ -172,6 +182,7 @@ export function TripLogPage() {
 
   return (
     <div>
+      {duplicating && <DuplicateDialog trip={t} onClose={() => setDuplicating(false)} />}
       <div className="flex flex-wrap items-center gap-2">
         <Link to="/app/bitacora" className="label-code flex items-center gap-1 text-ink-soft hover:text-ink">
           <Icon name="arrow_back" size={14} /> Bitácora
@@ -243,6 +254,7 @@ export function TripLogPage() {
               tripId={t.id}
               owner={owner}
               deleting={remove.isPending || leave.isPending}
+              onDuplicate={() => setDuplicating(true)}
               onDelete={async () => {
                 if (await ask(deleteTripQuestion(t.title))) remove.mutate()
               }}

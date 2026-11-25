@@ -105,8 +105,8 @@ describe('tripDays', () => {
     expect(tripDays(t({}))).toEqual([])
   })
 
-  it('como mucho 60 días', () => {
-    expect(tripDays(t({ start_date: '2026-01-01', end_date: '2026-12-31' }))).toHaveLength(60)
+  it('como mucho dos años', () => {
+    expect(tripDays(t({ start_date: '2026-01-01', end_date: '2030-12-31' }))).toHaveLength(731)
   })
 })
 

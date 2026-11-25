@@ -5,6 +5,8 @@ import { ErrorBoundary } from './components/ErrorBoundary'
 import { UpdatePrompt } from './components/Pwa'
 import { Spinner } from './components/ui'
 import { useAuth } from './lib/auth'
+// Se necesita justo cuando no hay red: no se descarga aparte.
+import { PendingPage } from './pages/Pending'
 
 // Cada pantalla se descarga al visitarla: la portada no carga el editor ni el pasaporte.
 const page = <K extends string>(load: () => Promise<Record<K, React.ComponentType>>, name: K) =>
@@ -29,6 +31,7 @@ const InvitePage = page(() => import('./pages/Invite'), 'InvitePage')
 const ImportPage = page(() => import('./pages/Import'), 'ImportPage')
 const FriendsPage = page(() => import('./pages/Friends'), 'FriendsPage')
 const NotificationsPage = page(() => import('./pages/Notifications'), 'NotificationsPage')
+
 const QuickExpensePage = page(() => import('./pages/QuickExpense'), 'QuickExpensePage')
 const PlannerPage = page(() => import('./pages/Planner'), 'PlannerPage')
 const TodayPage = page(() => import('./pages/Today'), 'TodayPage')
@@ -58,11 +61,16 @@ function ScrollToTop() {
   return null
 }
 
+/** Una pantalla que falla no se lleva las demás por delante: al cambiar de dirección se vuelve a intentar. */
+function ScreenBoundary({ children }: { children: ReactNode }) {
+  return <ErrorBoundary resetKey={useLocation().pathname}>{children}</ErrorBoundary>
+}
+
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth()
   const location = useLocation()
   if (loading) return <Spinner label="Verificando sesión" />
-  if (!user) return <Navigate to="/entrar" replace state={{ from: location.pathname }} />
+  if (!user) return <Navigate to="/entrar" replace state={{ from: location.pathname + location.search + location.hash }} />
   return children
 }
 
@@ -79,7 +87,7 @@ export default function App() {
       <ScrollToTop />
       <ConfirmHost />
       <UpdatePrompt />
-      <ErrorBoundary>
+      <ScreenBoundary>
         <Suspense fallback={<Spinner />}>
       <Routes>
         <Route path="/" element={<LandingPage />} />
@@ -97,6 +105,7 @@ export default function App() {
           <Route index element={<ExplorerPage />} />
           <Route path="bitacora" element={<BitacoraPage />} />
           <Route path="avisos" element={<NotificationsPage />} />
+          <Route path="pendientes" element={<PendingPage />} />
           <Route path="gasto" element={<QuickExpensePage />} />
           <Route path="hoy" element={<TodayPage />} />
           <Route path="viajes/nuevo" element={<TripEditorPage />} />
@@ -114,7 +123,7 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
         </Suspense>
-      </ErrorBoundary>
+      </ScreenBoundary>
     </BrowserRouter>
   )
 }
